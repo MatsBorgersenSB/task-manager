@@ -84,7 +84,8 @@ export function hierarchyExpandIds(task: Task, allTasks: Task[]): string[] {
 export function flattenVisibleHierarchy(
   mainTasks: Task[],
   allTasks: Task[],
-  expandedParentIds: ReadonlySet<string>
+  expandedParentIds: ReadonlySet<string>,
+  siblingCompare?: (a: Task, b: Task) => number
 ): Task[] {
   const rows: Task[] = [];
   const seen = new Set<string>();
@@ -94,7 +95,11 @@ export function flattenVisibleHierarchy(
     seen.add(task._uuid);
     rows.push(task);
     if (!expandedParentIds.has(task._uuid)) return;
-    for (const child of getSubtasksForParent(allTasks, task._uuid)) {
+    const children = getSubtasksForParent(allTasks, task._uuid);
+    const ordered = siblingCompare
+      ? [...children].sort(siblingCompare)
+      : children;
+    for (const child of ordered) {
       visit(child);
     }
   };

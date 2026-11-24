@@ -32,6 +32,8 @@ type TaskWorkspaceToolbarProps = {
   onToggleFullscreen?: () => void;
   onOpenShortcutsHelp?: () => void;
   onNewTask?: () => void;
+  sequenceMode?: boolean;
+  onToggleSequence?: () => void;
   onPrint: () => void;
   onClearFilters?: () => void;
   searchQuery?: string;
@@ -73,6 +75,8 @@ export default function TaskWorkspaceToolbar({
   onToggleFullscreen,
   onOpenShortcutsHelp,
   onNewTask,
+  sequenceMode = false,
+  onToggleSequence,
   onPrint,
   onClearFilters,
   searchQuery = "",
@@ -144,6 +148,21 @@ export default function TaskWorkspaceToolbar({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {onToggleSequence ? (
+            <button
+              type="button"
+              onClick={onToggleSequence}
+              disabled={disabled}
+              className={`${ui.btnUtilitySm}${
+                sequenceMode ? " bg-accent/10 text-accent" : ""
+              }`}
+              aria-pressed={sequenceMode}
+              title="Set the order work should be carried out"
+            >
+              {sequenceMode ? "Done sequencing" : "Set sequence"}
+            </button>
+          ) : null}
+
           {onNewTask ? (
             <button
               type="button"

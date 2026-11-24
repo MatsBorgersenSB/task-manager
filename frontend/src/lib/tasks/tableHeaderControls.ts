@@ -2,6 +2,7 @@
 
 const COLUMN_SORT_OPTIONS: Record<string, readonly string[]> = {
   id: ["id", "id-desc"],
+  execution_order: ["execution"],
   area: ["area-asc", "area-desc"],
   status: ["status"],
   priority: ["priority"],

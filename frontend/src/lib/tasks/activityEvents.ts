@@ -13,6 +13,7 @@ export type TaskActivityEventType =
   | "moved_subtask";
 
 export const INTERNAL_ACTIVITY_FIELDS = new Set([
+  "Execution order",
   "Response or Action taken by SB",
   "SB Status",
   "SB Priority",

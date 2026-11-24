@@ -99,6 +99,13 @@ const EXPORT_COLUMN_DEFS: ExportColumnDef[] = [
     value: (t) => formatExportDate(t["Date Completed"]),
   },
   {
+    id: "execution_order",
+    label: "Sequence",
+    modes: ["internal"],
+    value: (t) =>
+      t.execution_rank == null ? "" : String(t.execution_rank),
+  },
+  {
     id: "sb_status",
     label: fieldLabel("SB Status"),
     modes: ["internal"],

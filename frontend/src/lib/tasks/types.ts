@@ -80,6 +80,11 @@ export type Task = {
   bucket_id?: string | null;
   /** Colored board label UUIDs. */
   board_label_ids?: string[];
+  /**
+   * Internal sibling execution order. Null means the task has not been placed.
+   * Omitted from client views.
+   */
+  execution_rank?: number | null;
 };
 
 export type TaskPayload = Partial<Omit<Task, "id">>;

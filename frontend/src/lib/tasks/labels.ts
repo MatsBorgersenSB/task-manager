@@ -186,6 +186,20 @@ function subtasksTableColumn(): TableColumnDef {
   };
 }
 
+function executionOrderColumn(): TableColumnDef {
+  return {
+    id: "execution_order",
+    label: "Sequence",
+    group: "meta",
+    getValue: (task) =>
+      task.execution_rank == null ? "—" : String(task.execution_rank),
+    colWidth: "88px",
+    headerClass: "min-w-0 align-middle text-center",
+    cellClass: "min-w-0 align-middle text-center",
+    wrapContent: false,
+  };
+}
+
 function leadingTableColumns(): TableColumnDef[] {
   const areaLayout = columnLayoutForField("Area");
   const issueLayout = columnLayoutForField("Issue");
@@ -461,6 +475,8 @@ export function getTableColumns(
     return columns;
   }
 
+  columns.splice(1, 0, executionOrderColumn());
+
   const defaultInternalFields = isProjectShared
     ? [...INTERNAL_DEFAULT_TABLE_FIELDS]
     : INTERNAL_DEFAULT_TABLE_FIELDS.filter((field) => field !== "Responsible");
@@ -532,6 +548,7 @@ export function isClampedTableColumn(column: Pick<TableColumnDef, "id" | "clampe
 /** Export column ids in display order; filtered by mode in export.ts */
 export const EXPORT_COLUMN_ORDER = [
   "id",
+  "execution_order",
   "title",
   "area",
   "status",
@@ -590,6 +607,7 @@ export function sortOptionLabel(sort: string): string {
   if (sort === "area-desc") return `${fieldLabel("Area")} (Z–A)`;
   if (sort === "id-desc") return "ID (high to low)";
   if (sort === "id") return "ID (low to high)";
+  if (sort === "execution") return "Sequence";
   return sort;
 }
 

@@ -80,6 +80,7 @@ import {
   fetchAppUsers,
   fetchTasks,
   renumberProjectTasksApi,
+  saveExecutionRanks,
   updateTask,
   updateTasksBulk,
 } from "@/lib/tasks/api";
@@ -108,6 +109,13 @@ import {
   isStartedOrCompletedStatus,
   validateTaskDependencyLink,
 } from "@/lib/tasks/dependencies";
+import {
+  compareExecutionOrder,
+  executionReorderBlockedReason,
+  isClosedForSequence,
+  planSiblingMove,
+  planSiblingReorder,
+} from "@/lib/tasks/executionOrder";
 import {
   deleteProjectTaskDependency,
   fetchProjectDependencies,
@@ -423,6 +431,8 @@ export default function TaskManager({
   const [waitingOnly, setWaitingOnly] = useState(false);
   const [myTasksOnly, setMyTasksOnly] = useState(false);
   const [unacknowledgedOnly, setUnacknowledgedOnly] = useState(false);
+  const [sequenceMode, setSequenceMode] = useState(false);
+  const [sequenceError, setSequenceError] = useState<string | null>(null);
   const [waitingTaskIds, setWaitingTaskIds] = useState<Set<string>>(() => new Set());
   const [summaryFilter, setSummaryFilter] = useState<SummaryFilterKey | null>(
     null
@@ -867,9 +877,10 @@ export default function TaskManager({
       flattenVisibleHierarchy(
         filteredMainTasksForView,
         projectTasks,
-        expandedParentIds
+        expandedParentIds,
+        filters.sort === "execution" ? compareExecutionOrder : undefined
       ),
-    [filteredMainTasksForView, expandedParentIds, projectTasks]
+    [filteredMainTasksForView, expandedParentIds, projectTasks, filters.sort]
   );
 
   const tableDisplayRows = useMemo(
@@ -2157,6 +2168,45 @@ export default function TaskManager({
       );
     }
 
+    if (col.id === "execution_order") {
+      const rankLabel =
+        task.execution_rank == null ? "—" : String(task.execution_rank);
+      if (!sequenceMode || !canEditTasks || isClosedForSequence(task)) {
+        return (
+          <span className="tabular-nums text-xs text-primary">{rankLabel}</span>
+        );
+      }
+      return (
+        <span className="inline-flex items-center justify-center gap-0.5">
+          <button
+            type="button"
+            className="rounded px-1 text-xs text-muted hover:bg-slate-100 hover:text-primary"
+            aria-label={`Move ${task.Issue ?? "task"} earlier in the sequence`}
+            onClick={(event) => {
+              event.stopPropagation();
+              void applyExecutionPlan(task._uuid, null, "up");
+            }}
+          >
+            ↑
+          </button>
+          <span className="w-4 text-center text-xs font-semibold tabular-nums">
+            {rankLabel}
+          </span>
+          <button
+            type="button"
+            className="rounded px-1 text-xs text-muted hover:bg-slate-100 hover:text-primary"
+            aria-label={`Move ${task.Issue ?? "task"} later in the sequence`}
+            onClick={(event) => {
+              event.stopPropagation();
+              void applyExecutionPlan(task._uuid, null, "down");
+            }}
+          >
+            ↓
+          </button>
+        </span>
+      );
+    }
+
     if (col.id === "links") {
       return (
         <TaskLinksCell
@@ -2828,11 +2878,118 @@ export default function TaskManager({
   }, [summaryFilter]);
 
   const handleHeaderSort = useCallback((columnId: string) => {
-    setFilters((prev) => ({
-      ...prev,
-      sort: cycleColumnSort(columnId, prev.sort || "id"),
-    }));
-  }, []);
+    const sort = cycleColumnSort(columnId, filters.sort || "id");
+    if (sort !== "execution") setSequenceMode(false);
+    setFilters((prev) => ({ ...prev, sort }));
+  }, [filters.sort]);
+
+  const sequenceViewRestricted =
+    showRecentOnly ||
+    clientActivityOnly ||
+    attentionOnly ||
+    waitingOnly ||
+    myTasksOnly ||
+    unacknowledgedOnly;
+
+  const applyExecutionPlan = useCallback(
+    async (
+      movedId: string,
+      beforeId: string | null,
+      direction?: "up" | "down"
+    ) => {
+      const blocked = executionReorderBlockedReason({
+        filters,
+        groupByArea,
+        viewRestricted: sequenceViewRestricted,
+      });
+      if (blocked) {
+        setSequenceError(blocked);
+        return;
+      }
+
+      const previousRanks = new Map(
+        projectTasks.map((task) => [task._uuid, task.execution_rank ?? null])
+      );
+      try {
+        const plan = direction
+          ? planSiblingMove(
+              projectTasks,
+              projectDependencies,
+              movedId,
+              direction
+            )
+          : planSiblingReorder(
+              projectTasks,
+              projectDependencies,
+              movedId,
+              beforeId
+            );
+        if (!plan.changed) return;
+
+        const rankById = new Map(
+          plan.updates.map((update) => [update.taskId, update.execution_rank])
+        );
+        setAllTasks((prev) =>
+          prev.map((row) => {
+            const rank = rankById.get(row._uuid);
+            return rank == null ? row : { ...row, execution_rank: rank };
+          })
+        );
+        await saveExecutionRanks(plan.updates);
+        const nextRank = rankById.get(movedId);
+        const previous = previousRanks.get(movedId);
+        await logSingleTaskFieldChange(
+          movedId,
+          "Execution order",
+          previous == null ? null : String(previous),
+          nextRank == null ? null : String(nextRank)
+        );
+        setSequenceError(null);
+      } catch (err) {
+        setAllTasks((prev) =>
+          prev.map((row) => {
+            if (!previousRanks.has(row._uuid)) return row;
+            return {
+              ...row,
+              execution_rank: previousRanks.get(row._uuid) ?? null,
+            };
+          })
+        );
+        setSequenceError(
+          err instanceof Error ? err.message : "Could not save the sequence."
+        );
+      }
+    },
+    [
+      filters,
+      groupByArea,
+      sequenceViewRestricted,
+      projectTasks,
+      projectDependencies,
+    ]
+  );
+
+  const toggleSequenceMode = useCallback(() => {
+    if (sequenceMode) {
+      setSequenceMode(false);
+      setSequenceError(null);
+      return;
+    }
+    const blocked = executionReorderBlockedReason({
+      filters,
+      groupByArea: false,
+      viewRestricted: sequenceViewRestricted,
+    });
+    if (blocked) {
+      setSequenceError(blocked);
+      return;
+    }
+    setGroupByArea(false);
+    persistGroupByArea(false);
+    setFilters((prev) => ({ ...prev, sort: "execution" }));
+    setSequenceMode(true);
+    setSequenceError(null);
+  }, [sequenceMode, filters, sequenceViewRestricted]);
 
   const handleSearchQueryChange = useCallback((query: string) => {
     setFilters((prev) => ({ ...prev, searchQuery: query }));
@@ -2929,6 +3086,12 @@ export default function TaskManager({
           onToggleFullscreen={() => void toggleFullscreen()}
           onOpenShortcutsHelp={() => setShortcutsModalOpen(true)}
           onNewTask={canCreateTasks ? openNewPanel : undefined}
+          sequenceMode={sequenceMode}
+          onToggleSequence={
+            isInternalMode && canEditTasks && viewMode === "table"
+              ? toggleSequenceMode
+              : undefined
+          }
           onPrint={() => window.print()}
           onClearFilters={clearFilters}
           searchQuery={filters.searchQuery ?? ""}
@@ -2936,7 +3099,13 @@ export default function TaskManager({
           activeFilterChips={activeFilterChips}
           onRemoveFilterChip={handleRemoveFilterChip}
           viewMode={viewMode}
-          onViewModeChange={setViewMode}
+          onViewModeChange={(view) => {
+            if (view !== "table") {
+              setSequenceMode(false);
+              setSequenceError(null);
+            }
+            setViewMode(view);
+          }}
           showBlueprintTab={isInternalMode}
           isProjectShared={isProjectShared}
           showColumnToggle={viewMode === "table"}
@@ -3369,6 +3538,20 @@ export default function TaskManager({
             onClearSelection={clearSelection}
           />
 
+          {isInternalMode && (sequenceMode || sequenceError) ? (
+            <p
+              className={`mx-3 mt-2 rounded-md px-3 py-2 text-xs ${
+                sequenceError
+                  ? "bg-red-50 text-red-800"
+                  : "bg-accent/10 text-primary"
+              }`}
+              role={sequenceError ? "alert" : "status"}
+            >
+              {sequenceError ??
+                "Drag a row onto another open task in the same group, or use the arrows. Completed tasks stay at the end. A task cannot move ahead of one it waits on."}
+            </p>
+          ) : null}
+
           <div
             ref={tableScrollRef}
             tabIndex={viewMode === "table" ? 0 : undefined}
@@ -3476,10 +3659,14 @@ export default function TaskManager({
                       <tr
                         key={task._uuid}
                         draggable={
-                          canEditTasks &&
-                          isInternalMode &&
-                          (canMoveTaskToSubtask(task, projectTasks) ||
-                            Boolean(task.parent_task_id))
+                          sequenceMode
+                            ? canEditTasks &&
+                              isInternalMode &&
+                              !isClosedForSequence(task)
+                            : canEditTasks &&
+                              isInternalMode &&
+                              (canMoveTaskToSubtask(task, projectTasks) ||
+                                Boolean(task.parent_task_id))
                         }
                         onDragStart={(event) => {
                           if (!canEditTasks || !isInternalMode) return;
@@ -3517,6 +3704,10 @@ export default function TaskManager({
                           setDropTargetId(null);
                           draggedTaskRef.current = null;
                           if (!dragged || dragged._uuid === task._uuid) {
+                            return;
+                          }
+                          if (sequenceMode) {
+                            void applyExecutionPlan(dragged._uuid, task._uuid);
                             return;
                           }
                           try {

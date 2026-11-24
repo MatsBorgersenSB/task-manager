@@ -300,6 +300,27 @@ export async function createTask(
   return task;
 }
 
+export async function saveExecutionRanks(
+  updates: { taskId: string; execution_rank: number }[]
+): Promise<void> {
+  if (updates.length === 0) return;
+
+  const supabase = createClient();
+  const audit = await auditFields(supabase);
+
+  for (const update of updates) {
+    const { strippedKeys } = await writeTaskRowWithSchemaFallback(
+      (row) => updateTaskRow(supabase, update.taskId, row),
+      { execution_rank: update.execution_rank, ...audit }
+    );
+    if (strippedKeys.includes("execution_rank")) {
+      throw new Error(
+        "Execution order could not be saved. Apply migration 062_task_execution_rank.sql in Supabase, then try again."
+      );
+    }
+  }
+}
+
 export async function updateTask(
   mode: TaskViewMode,
   taskUuid: string,

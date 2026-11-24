@@ -1,3 +1,4 @@
+import { compareExecutionOrder } from "@/lib/tasks/executionOrder";
 import type { Task } from "@/lib/tasks/types";
 import { filterTasksByOwners, parseSbOwners } from "@/lib/tasks/sbOwners";
 import { taskDateValue } from "@/lib/tasks/taskDates";
@@ -9,7 +10,8 @@ export type SortKey =
   | "status"
   | "sbStatus"
   | "sbOwners"
-  | "area";
+  | "area"
+  | "execution";
 
 export type SortDirection = "asc" | "desc";
 
@@ -95,6 +97,8 @@ function comparePrimary(a: Task, b: Task, key: SortKey): number {
       return (a["SB Status"] ?? "").localeCompare(b["SB Status"] ?? "");
     case "sbOwners":
       return compareSbOwners(a, b);
+    case "execution":
+      return compareExecutionOrder(a, b);
     default:
       return a.id - b.id;
   }
@@ -123,6 +127,8 @@ export function parseSortFilter(sort: string): SortConfig {
       return { key: "area", direction: "desc" };
     case "id-desc":
       return { key: "id", direction: "desc" };
+    case "execution":
+      return { key: "execution", direction: "asc" };
     default:
       return { key: "id", direction: "asc" };
   }

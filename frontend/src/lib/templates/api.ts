@@ -335,6 +335,7 @@ async function instantiateTemplateOnClient(
       is_milestone: task.is_milestone ?? false,
       is_critical: task.is_critical ?? false,
       template_notes: task.template_notes,
+      execution_rank: task.sort_order,
       created_by: user?.id ?? null,
     };
 
@@ -349,6 +350,7 @@ async function instantiateTemplateOnClient(
       },
       row,
       [
+        "execution_rank",
         "is_milestone",
         "is_critical",
         "template_notes",
@@ -395,6 +397,7 @@ async function instantiateTemplateOnClient(
       is_milestone: task.is_milestone ?? false,
       is_critical: task.is_critical ?? false,
       template_notes: task.template_notes,
+      execution_rank: task.sort_order,
       created_by: user?.id ?? null,
     };
 
@@ -409,6 +412,7 @@ async function instantiateTemplateOnClient(
       },
       row,
       [
+        "execution_rank",
         "parent_task_id",
         "is_milestone",
         "is_critical",

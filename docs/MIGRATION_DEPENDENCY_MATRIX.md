@@ -161,3 +161,11 @@ Compares **what the deployed app expects** against **verified production state**
 - **Task numbers:** App no longer sends `task_number` on create (avoids duplicate-key errors on global serial). Migration 044 still recommended for per-project numbering.
 - **Templates:** `047` tables exist but empty; `049` seed requires `048` columns.
 - **Lifecycle:** Full `051` unsafe without 036, 037, 045, 048; emergency DDL-only block is safe.
+
+## 062 — task execution rank
+
+| Migration | Purpose | Requires | Safe alone? |
+|-----------|---------|----------|-------------|
+| **062** | `tasks.execution_rank` plus external-update guard | tasks table, `is_internal_user()`, guard trigger from **060** | Yes. The column is additive. The guard function is replaced in full, so run **060** first on a database that does not already have `guard_external_task_update`. |
+
+Until **062** is applied, the internal sequence control reports that the order could not be saved. Client task selects never request `execution_rank`.

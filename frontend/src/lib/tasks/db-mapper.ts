@@ -43,6 +43,7 @@ export type TaskRow = {
   creator?: { email: string; role: string } | null;
   bucket_id?: string | null;
   board_label_ids?: string[] | null;
+  execution_rank?: number | null;
 };
 
 const UI_TO_COLUMN: Record<string, keyof TaskRow> = {
@@ -85,6 +86,7 @@ export const OPTIONAL_TASK_WRITE_COLUMNS = [
   "visibility_scope",
   "bucket_id",
   "board_label_ids",
+  "execution_rank",
 ] as const;
 
 /** Explicit task select without optional migration columns (fallback when select("*") fails). */
@@ -130,6 +132,15 @@ function formatDate(value: string | null | undefined): string | null {
   return value.slice(0, 10);
 }
 
+function normalizeExecutionRank(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
 export function rowToTask(row: TaskRow, mode: TaskViewMode): Task {
   const task: Task = {
     id: row.task_number,
@@ -171,6 +182,9 @@ export function rowToTask(row: TaskRow, mode: TaskViewMode): Task {
     board_label_ids: Array.isArray(row.board_label_ids)
       ? row.board_label_ids
       : [],
+    ...(mode === "internal"
+      ? { execution_rank: normalizeExecutionRank(row.execution_rank) }
+      : {}),
   };
 
   task.links = parseTaskLinks(row.links);
@@ -229,6 +243,11 @@ export function payloadToRow(
     row.board_label_ids = Array.isArray(payload.board_label_ids)
       ? payload.board_label_ids
       : [];
+  }
+
+  if (mode !== "client" && "execution_rank" in payload) {
+    row.execution_rank =
+      payload.execution_rank == null ? null : Number(payload.execution_rank);
   }
 
   return row;

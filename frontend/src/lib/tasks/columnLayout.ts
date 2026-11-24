@@ -163,7 +163,7 @@ export function defaultColumnGroups(
     {
       id: "core",
       label: "Task",
-      columnIds: ["id", "area", "issue", "subtasks"],
+      columnIds: ["id", "execution_order", "area", "issue", "subtasks"],
       collapsed: false,
     },
     {
@@ -242,6 +242,30 @@ function sanitizeInternalGroups(groups: ColumnGroupDef[]): ColumnGroupDef[] {
   });
 }
 
+function ensureExecutionOrderColumn(
+  state: TableColumnLayoutState
+): TableColumnLayoutState {
+  const groups = state.groups.map((group) => {
+    if (group.id !== "core" || group.columnIds.includes("execution_order")) {
+      return group;
+    }
+    const columnIds = [...group.columnIds];
+    const idIndex = columnIds.indexOf("id");
+    columnIds.splice(idIndex === -1 ? 0 : idIndex + 1, 0, "execution_order");
+    return { ...group, columnIds };
+  });
+
+  let columnOrder = state.columnOrder;
+  if (columnOrder.length > 0 && !columnOrder.includes("execution_order")) {
+    const next = [...columnOrder];
+    const idIndex = next.indexOf("id");
+    next.splice(idIndex === -1 ? 0 : idIndex + 1, 0, "execution_order");
+    columnOrder = next;
+  }
+
+  return { ...state, groups, columnOrder };
+}
+
 export function readColumnLayout(mode: TaskViewMode): TableColumnLayoutState {
   if (typeof window === "undefined") {
     return defaultColumnLayout(mode);
@@ -276,7 +300,9 @@ export function readColumnLayout(mode: TaskViewMode): TableColumnLayoutState {
     const groups =
       mode === "internal" ? sanitizeInternalGroups(rawGroups) : rawGroups;
 
-    return { columnOrder, groups };
+    return mode === "internal"
+      ? ensureExecutionOrderColumn({ columnOrder, groups })
+      : { columnOrder, groups };
   } catch {
     return defaultColumnLayout(mode);
   }
