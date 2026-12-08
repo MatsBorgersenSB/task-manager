@@ -48,6 +48,11 @@ export function ChatPanelProvider({ enabled, children }: ChatPanelProviderProps)
   const [chatAvailable, setChatAvailable] = useState(false);
   const userIdRef = useRef<string | null>(null);
   const userHandleRef = useRef("user");
+  const openRef = useRef(open);
+
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   const refreshNotifications = useCallback(async () => {
     if (!enabled || !userIdRef.current) return;
@@ -113,7 +118,7 @@ export function ChatPanelProvider({ enabled, children }: ChatPanelProviderProps)
           filter: `conversation_id=eq.${conversationId}`,
         },
         () => {
-          if (!open) {
+          if (!openRef.current) {
             void refreshNotifications();
           }
         }
@@ -123,7 +128,7 @@ export function ChatPanelProvider({ enabled, children }: ChatPanelProviderProps)
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [chatAvailable, conversationId, enabled, open, refreshNotifications]);
+  }, [chatAvailable, conversationId, enabled, refreshNotifications]);
 
   const markConversationAsRead = useCallback(
     async (activeConversationId: string) => {

@@ -15,6 +15,7 @@ import {
 } from "@/lib/tasks/columnFilterValues";
 import type { ColumnFilterContext } from "@/lib/tasks/columnFilters";
 import { STRUCTURED_FILTER_COLUMN_IDS } from "@/lib/tasks/columnFilters";
+import { isHideableClientPanelField } from "@/lib/tasks/panelFields";
 import type { TableColumnDef } from "@/lib/tasks/labels";
 import {
   columnSupportsSort,
@@ -145,10 +146,10 @@ function renderHeaderLabel(col: TableColumnDef, isInternal: boolean) {
       >
         SB
       </span>
-    ) : isInternal && (col.id === "status" || col.id === "ce_comments") ? (
+    ) : isInternal && isHideableClientPanelField(col.fieldName) ? (
       <span
         className="ml-1 shrink-0 rounded bg-emerald-400/20 px-1 py-px text-[9px] font-bold uppercase tracking-tight text-emerald-200 print:hidden"
-        title="Client Portal field — visible to and editable by shared project clients"
+        title="Client-facing field — hidden when SB Internal only view is selected"
       >
         Client
       </span>

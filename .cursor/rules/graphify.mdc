@@ -1,0 +1,21 @@
+---
+description: graphify knowledge graph context for low-token code exploration
+alwaysApply: true
+---
+
+This repo (`MatsBorgersenSB/task-manager`) uses Graphify to minimize token consumption during exploration.
+
+**Before using `Read`, `Grep`, or `Glob` to explore structure, callers, dependencies, or architecture, query Graphify first:**
+
+1. **Hosted MCP (`user-graphify`, when `MatsBorgersenSB/task-manager` is enabled & `commitSha == HEAD`):**
+   - `graphify_find`, `query_graph`, `graphify_callers`, `graphify_node`, `graphify_impact`, `graphify_file_neighbors`, `graphify_tests_for`
+2. **Local graph (`graphify-out/graph.json`, always available including uncommitted edits):**
+   - `graphify query "<question>" --budget 1200` — scoped subgraph
+   - `graphify path "<A>" "<B>"` — dependency path between two symbols
+   - `graphify explain "<symbol>"` — node + connections
+   - `graphify affected "<symbol>"` — reverse impact analysis
+
+Only use `Read`/`Grep`/`Glob` directly once Graphify has identified exact target files/lines, or for literal config/string searches.
+- Keep local graph fresh after code edits: `graphify update .` (AST-only, zero LLM cost; also auto-runs via git hooks).
+- Read `graphify-out/GRAPH_REPORT.md` only for broad architecture reviews.
+

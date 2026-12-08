@@ -13,6 +13,7 @@ import {
   type TableColumnPresetId,
 } from "@/lib/tasks/columnLayout";
 import { getTableColumns } from "@/lib/tasks/labels";
+import { persistShowClientPanelFields } from "@/lib/tasks/panelFields";
 import {
   persistShowClientColumns,
   persistShowOptionalColumns,
@@ -180,6 +181,7 @@ export function useTaskColumnLayout(
         const applied = applyColumnPreset(mode, prev, presetId);
         setShowClientColumns(applied.showClientColumns);
         persistShowClientColumns(applied.showClientColumns);
+        persistShowClientPanelFields(applied.showClientColumns);
         setShowOptionalColumns(applied.showOptionalColumns);
         persistShowOptionalColumns(applied.showOptionalColumns);
         persistColumnLayout(mode, applied.layout);

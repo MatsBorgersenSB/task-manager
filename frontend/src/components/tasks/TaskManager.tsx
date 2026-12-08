@@ -177,6 +177,14 @@ import {
   undoMessagePromote,
   undoMessageReparent,
 } from "@/lib/tasks/hierarchyUndoMessages";
+import { resolveKeyboardCommand } from "@/lib/tasks/draftHistory";
+import {
+  createInlineUndoStack,
+  popInlineRedo,
+  popInlineUndo,
+  pushInlineUndo,
+  type InlineUndoStack,
+} from "@/lib/tasks/inlineUndoStack";
 import {
   dueStatusClassName,
   dueStatusIcon,
@@ -214,6 +222,7 @@ import {
   readShowClientColumns,
   persistShowClientColumns,
 } from "@/lib/tasks/tableColumnOptions";
+import { persistShowClientPanelFields } from "@/lib/tasks/panelFields";
 import { updateProjectLinks } from "@/lib/projects/api";
 import { useTableScrollMaxHeight } from "@/hooks/useTableScrollMaxHeight";
 import { useTableCellNavigation } from "@/hooks/useTableCellNavigation";
@@ -480,6 +489,10 @@ export default function TaskManager({
   }, [allTasks]);
   const { action: undoAction, pushUndo, dismiss: dismissUndo } = useHierarchyUndo();
   const [undoing, setUndoing] = useState(false);
+  const inlineUndoRef = useRef<InlineUndoStack>(createInlineUndoStack());
+  useEffect(() => {
+    inlineUndoRef.current = createInlineUndoStack();
+  }, [selectedProjectId]);
   const { isFullscreen, exitFullscreen, toggleFullscreen } =
     useFullscreen(fullscreenRef);
   const userHandle = useMemo(() => currentUserHandle(userEmail), [userEmail]);
@@ -1550,7 +1563,12 @@ export default function TaskManager({
   }, [selectedProjectId, loadTasks, clearSelection]);
 
   const handleInlineFieldUpdate = useCallback(
-    async (task: Task, fieldName: keyof Task, value: string) => {
+    async (
+      task: Task,
+      fieldName: keyof Task,
+      value: string,
+      options?: { recordUndo?: boolean }
+    ) => {
       if (!selectedProjectId && !legacyClientTaskView) {
         setProjectActionError("Select a project before editing tasks.");
         return;
@@ -1622,6 +1640,21 @@ export default function TaskManager({
         );
         setSavingMap((prev) => ({ ...prev, [saveKey]: "saved" }));
         scheduleInlineSaveStatusClear(saveKey);
+
+        if (options?.recordUndo !== false) {
+          const prevRaw = previousTask[fieldName];
+          const previousValue = isDueDate
+            ? previousDue
+            : prevRaw == null
+              ? ""
+              : String(prevRaw);
+          inlineUndoRef.current = pushInlineUndo(inlineUndoRef.current, {
+            taskUuid: taskId,
+            fieldName,
+            previousValue,
+            nextValue: value,
+          });
+        }
 
         if (isInternalMode) {
           try {
@@ -2699,6 +2732,71 @@ export default function TaskManager({
     }
   }, [dismissUndo, mergeTaskIntoList, mode, projectTasks, undoAction]);
 
+  const handleWorkspaceUndo = useCallback(async () => {
+    if (undoAction) {
+      await handleHierarchyUndo();
+      return;
+    }
+    const { entry, stack } = popInlineUndo(inlineUndoRef.current);
+    if (!entry) return;
+    inlineUndoRef.current = stack;
+    const targetTask = allTasksRef.current.find(
+      (t) => t._uuid === entry.taskUuid
+    );
+    if (!targetTask) return;
+    await handleInlineFieldUpdate(
+      targetTask,
+      entry.fieldName,
+      entry.previousValue,
+      { recordUndo: false }
+    );
+  }, [handleHierarchyUndo, handleInlineFieldUpdate, undoAction]);
+
+  const handleWorkspaceRedo = useCallback(async () => {
+    const { entry, stack } = popInlineRedo(inlineUndoRef.current);
+    if (!entry) return;
+    inlineUndoRef.current = stack;
+    const targetTask = allTasksRef.current.find(
+      (t) => t._uuid === entry.taskUuid
+    );
+    if (!targetTask) return;
+    await handleInlineFieldUpdate(
+      targetTask,
+      entry.fieldName,
+      entry.nextValue,
+      { recordUndo: false }
+    );
+  }, [handleInlineFieldUpdate]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (panelTask !== undefined || !canEditTasks) return;
+      if (isEditableTarget(event.target)) return;
+
+      const command = resolveKeyboardCommand(event);
+      if (command === "undo") {
+        if (!undoAction && inlineUndoRef.current.past.length === 0) return;
+        event.preventDefault();
+        void handleWorkspaceUndo();
+        return;
+      }
+      if (command === "redo") {
+        if (inlineUndoRef.current.future.length === 0) return;
+        event.preventDefault();
+        void handleWorkspaceRedo();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    canEditTasks,
+    handleWorkspaceRedo,
+    handleWorkspaceUndo,
+    panelTask,
+    undoAction,
+  ]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isEditableTarget(event.target)) return;
@@ -3118,6 +3216,7 @@ export default function TaskManager({
           onToggleClientColumns={(next) => {
             setShowClientColumns(next);
             persistShowClientColumns(next);
+            persistShowClientPanelFields(next);
           }}
           orderedColumns={orderedTableColumns}
           columnGroups={columnLayout.groups}
@@ -3395,6 +3494,7 @@ export default function TaskManager({
                 dependencies={projectDependencies}
                 mode={mode}
                 isProjectShared={isProjectShared}
+                showClientFields={isProjectShared && showClientColumns}
                 canEdit={canEditTasks}
                 buckets={projectBuckets}
                 labels={projectLabels}
@@ -3859,6 +3959,12 @@ export default function TaskManager({
             onManageLinks={openLinkModal}
             projectId={selectedProjectId}
             isProjectShared={isProjectShared}
+            showClientFields={showClientColumns}
+            onShowClientFieldsChange={(next) => {
+              setShowClientColumns(next);
+              persistShowClientColumns(next);
+              persistShowClientPanelFields(next);
+            }}
             onCommentsChanged={() => void refreshWaitingTaskIds()}
             readOnly={projectReadOnly}
             fullscreenLayout={isFullscreen}

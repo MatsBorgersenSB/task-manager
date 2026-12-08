@@ -10,7 +10,10 @@ import {
 import { formatVisibilityScope } from "@/lib/tasks/visibility";
 import { supabaseErrorMessage } from "@/lib/tasks/db-mapper";
 import {
+  isMissingColumnError,
   isMissingTableError,
+  isSchemaFeatureMarkedMissing,
+  markSchemaFeatureMissing,
   selectWithColumnFallback,
 } from "@/lib/supabase/schemaFallback";
 import { hierarchyShortName } from "@/lib/tasks/hierarchyDisplay";
@@ -18,6 +21,7 @@ import { formatPanelTimestamp } from "@/lib/tasks/taskPanel";
 import type { TaskViewMode } from "@/lib/tasks/types";
 import {
   loadUserProfiles,
+  PROFILE_DISPLAY_NAME_FEATURE,
   resolveDisplayName,
 } from "@/lib/tasks/userAttribution";
 
@@ -234,9 +238,12 @@ export async function fetchTaskActivityLogs(
 
   async function loadRows(withProfileJoin: boolean): Promise<ActivityLogRow[]> {
     try {
+      const profileCols = isSchemaFeatureMarkedMissing(PROFILE_DISPLAY_NAME_FEATURE)
+        ? "email"
+        : "email, display_name";
       const { data } = await selectWithColumnFallback(ACTIVITY_COLUMN_SETS, (columns) => {
         const select = withProfileJoin
-          ? `${columns}, changer:profiles!activity_logs_changed_by_fkey(email, display_name)`
+          ? `${columns}, changer:profiles!activity_logs_changed_by_fkey(${profileCols})`
           : columns;
         return supabase
           .from("activity_logs")
@@ -246,6 +253,15 @@ export async function fetchTaskActivityLogs(
       });
       return (data ?? []) as ActivityLogRow[];
     } catch (error) {
+      if (
+        withProfileJoin &&
+        error instanceof Error &&
+        isMissingColumnError({ message: error.message }, "display_name") &&
+        !isSchemaFeatureMarkedMissing(PROFILE_DISPLAY_NAME_FEATURE)
+      ) {
+        markSchemaFeatureMissing(PROFILE_DISPLAY_NAME_FEATURE);
+        return loadRows(true);
+      }
       if (withProfileJoin && error instanceof Error) {
         return loadRows(false);
       }
@@ -265,27 +281,12 @@ export async function fetchTaskActivityLogs(
           rows.map((row) => row.changed_by).filter((id): id is string => Boolean(id))
         ),
       ];
-      const emailById = new Map<string, string>();
-      if (userIds.length > 0) {
-        const { data: profiles } = await supabase
-          .from("profiles")
-          .select("id, email, display_name")
-          .in("id", userIds);
-        for (const profile of profiles ?? []) {
-          if (profile.id && profile.email) {
-            emailById.set(profile.id, profile.email);
-          }
-        }
-      }
       const profilesById = await loadUserProfiles(userIds);
       rows = rows.map((row) => ({
         ...row,
         changer: row.changed_by
           ? {
-              email:
-                emailById.get(row.changed_by) ??
-                profilesById.get(row.changed_by)?.email ??
-                "",
+              email: profilesById.get(row.changed_by)?.email ?? "",
               display_name: profilesById.get(row.changed_by)?.display_name ?? null,
             }
           : null,

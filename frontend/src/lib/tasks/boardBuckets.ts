@@ -34,9 +34,11 @@ export function defaultBoardGroupBy(mode: TaskViewMode): BoardGroupBy {
 export function boardGroupByOptions(
   mode: TaskViewMode,
   hasCustomBuckets: boolean,
-  options?: { isProjectShared?: boolean }
+  options?: { isProjectShared?: boolean; showClientFields?: boolean }
 ): { id: BoardGroupBy; label: string }[] {
   const isProjectShared = options?.isProjectShared ?? true;
+  const includeClientFields =
+    isProjectShared && (options?.showClientFields ?? true);
   const customOption = hasCustomBuckets
     ? [{ id: "custom" as const, label: "Buckets" }]
     : [];
@@ -53,7 +55,7 @@ export function boardGroupByOptions(
   return [
     ...customOption,
     { id: "sb_status", label: "SB Status" },
-    ...(isProjectShared
+    ...(includeClientFields
       ? [
           { id: "status" as const, label: "Client status" },
           { id: "area" as const, label: "Area" },

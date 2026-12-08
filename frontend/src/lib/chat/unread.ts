@@ -3,6 +3,8 @@ import { getOrCreateInternalConversation } from "@/lib/chat/conversations";
 import { messageMentionsHandle } from "@/lib/chat/mentions";
 import {
   isMissingColumnError,
+  isSchemaFeatureMarkedMissing,
+  markSchemaFeatureMissing,
   type SupabaseErrorLike,
 } from "@/lib/supabase/schemaFallback";
 import { supabaseErrorMessage } from "@/lib/tasks/db-mapper";
@@ -28,6 +30,7 @@ type MessageRow = {
 };
 
 const LOCAL_STORAGE_PREFIX = "sb_chat_last_read_at";
+const CHAT_LAST_READ_FEATURE = "conversation_participants.last_read_at";
 
 function getLocalLastReadAt(
   userId: string,
@@ -72,20 +75,24 @@ export async function resolveParticipationWithFallback(options: {
   }>;
   getFallbackLastReadAt: (conversationId: string) => string | null;
 }): Promise<ParticipantRow | null> {
-  const first = await options.queryWithLastRead();
-  if (!first.error) {
-    if (!first.data) return null;
-    const fallbackReadAt = options.getFallbackLastReadAt(
-      first.data.conversation_id
-    );
-    return {
-      conversation_id: first.data.conversation_id,
-      last_read_at: first.data.last_read_at ?? fallbackReadAt,
-    };
-  }
+  if (!isSchemaFeatureMarkedMissing(CHAT_LAST_READ_FEATURE)) {
+    const first = await options.queryWithLastRead();
+    if (!first.error) {
+      if (!first.data) return null;
+      const fallbackReadAt = options.getFallbackLastReadAt(
+        first.data.conversation_id
+      );
+      return {
+        conversation_id: first.data.conversation_id,
+        last_read_at: first.data.last_read_at ?? fallbackReadAt,
+      };
+    }
 
-  if (!isMissingColumnError(first.error, "last_read_at")) {
-    throw new Error(supabaseErrorMessage(first.error));
+    if (!isMissingColumnError(first.error, "last_read_at")) {
+      throw new Error(supabaseErrorMessage(first.error));
+    }
+
+    markSchemaFeatureMissing(CHAT_LAST_READ_FEATURE);
   }
 
   const second = await options.queryWithoutLastRead();
@@ -109,10 +116,15 @@ export async function updateLastReadWithFallback(options: {
 }): Promise<void> {
   options.saveFallbackLastReadAt(options.conversationId, options.readAt);
 
+  if (isSchemaFeatureMarkedMissing(CHAT_LAST_READ_FEATURE)) {
+    return;
+  }
+
   const { error } = await options.updateDb();
   if (!error) return;
 
   if (isMissingColumnError(error, "last_read_at")) {
+    markSchemaFeatureMissing(CHAT_LAST_READ_FEATURE);
     return;
   }
 

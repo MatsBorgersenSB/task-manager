@@ -477,18 +477,22 @@ export function getTableColumns(
 
   columns.splice(1, 0, executionOrderColumn());
 
-  const defaultInternalFields = isProjectShared
+  const includeClientColumns = Boolean(
+    isProjectShared && options.showClientColumns
+  );
+
+  const defaultInternalFields = includeClientColumns
     ? [...INTERNAL_DEFAULT_TABLE_FIELDS]
     : INTERNAL_DEFAULT_TABLE_FIELDS.filter((field) => field !== "Responsible");
 
   appendFieldColumns(columns, defaultInternalFields);
 
-  if (isProjectShared && options.showClientColumns) {
+  if (includeClientColumns) {
     appendFieldColumns(columns, [...INTERNAL_CLIENT_TABLE_FIELDS]);
   }
 
   if (showOptionalColumns) {
-    const optionalInternalFields = isProjectShared
+    const optionalInternalFields = includeClientColumns
       ? [...INTERNAL_OPTIONAL_TABLE_FIELDS]
       : INTERNAL_OPTIONAL_TABLE_FIELDS.filter((field) => field !== "Priority");
     appendFieldColumns(columns, optionalInternalFields);

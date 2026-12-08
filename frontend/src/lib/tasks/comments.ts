@@ -8,6 +8,7 @@ import { notifyClientComment, notifyCommentMention } from "@/lib/tasks/notificat
 import { userIdsForMentions } from "@/lib/attention/mentions";
 import { fetchAppUsers } from "@/lib/tasks/api";
 import { supabaseErrorMessage } from "@/lib/tasks/db-mapper";
+import { selectWithColumnFallback } from "@/lib/supabase/schemaFallback";
 import { resolveDisplayName } from "@/lib/tasks/userAttribution";
 import { formatPanelTimestamp } from "@/lib/tasks/taskPanel";
 import type { TaskViewMode } from "@/lib/tasks/types";
@@ -56,11 +57,14 @@ function mapCommentRow(row: CommentRow): TaskComment {
   };
 }
 
-const COMMENT_SELECT =
-  "id, task_id, user_id, type, message, created_at, updated_at, profiles:user_id (email, display_name)";
+const COMMENT_INSERT_SELECT =
+  "id, task_id, user_id, type, message, created_at, profiles:user_id (email)";
 
-const COMMENT_LEGACY_SELECT =
-  "id, task_id, user_id, type, message, created_at, profiles:user_id (email, display_name)";
+export const COMMENT_SELECT_COLUMN_SETS = [
+  "id, task_id, user_id, type, message, created_at, updated_at, profiles:user_id (email, display_name)",
+  "id, task_id, user_id, type, message, created_at, updated_at, profiles:user_id (email)",
+  COMMENT_INSERT_SELECT,
+] as const;
 
 export async function fetchTaskComments(
   taskId: string,
@@ -68,30 +72,30 @@ export async function fetchTaskComments(
 ): Promise<TaskComment[]> {
   const supabase = createClient();
 
-  async function runQuery(select: string) {
-    let query = supabase
-      .from("comments")
-      .select(select)
-      .eq("task_id", taskId)
-      .order("created_at", { ascending: true });
+  try {
+    const { data } = await selectWithColumnFallback(
+      COMMENT_SELECT_COLUMN_SETS,
+      (select) => {
+        let query = supabase
+          .from("comments")
+          .select(select)
+          .eq("task_id", taskId)
+          .order("created_at", { ascending: true });
 
-    if (mode === "client") {
-      query = query.eq("type", "client");
-    }
+        if (mode === "client") {
+          query = query.eq("type", "client");
+        }
 
-    return query;
+        return query;
+      }
+    );
+
+    return ((data ?? []) as unknown as CommentRow[]).map(mapCommentRow);
+  } catch (err) {
+    throw new Error(
+      err instanceof Error ? err.message : supabaseErrorMessage(null)
+    );
   }
-
-  let { data, error } = await runQuery(COMMENT_SELECT);
-  if (error?.message?.includes("updated_at")) {
-    ({ data, error } = await runQuery(COMMENT_LEGACY_SELECT));
-  }
-
-  if (error) {
-    throw new Error(supabaseErrorMessage(error));
-  }
-
-  return ((data ?? []) as unknown as CommentRow[]).map(mapCommentRow);
 }
 
 export async function createTaskComment(
@@ -124,7 +128,7 @@ export async function createTaskComment(
       type,
       message: trimmed,
     })
-    .select(COMMENT_LEGACY_SELECT)
+    .select(COMMENT_INSERT_SELECT)
     .single();
 
   if (error) {

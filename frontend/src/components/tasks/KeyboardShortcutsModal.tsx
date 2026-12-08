@@ -37,6 +37,18 @@ const SHORTCUTS: ShortcutItem[] = [
     description: "Edit selected table cell or submit Quick Add task row",
   },
   {
+    keys: ["Ctrl", "S"],
+    description: "Save changes in the open Task Panel",
+  },
+  {
+    keys: ["Ctrl", "Z"],
+    description: "Undo the last edit in the Task Panel or task table",
+  },
+  {
+    keys: ["Ctrl", "Y"],
+    description: "Redo an undone edit (also Ctrl+Shift+Z)",
+  },
+  {
     keys: ["M"],
     description: "Move open task under a parent task (when Task Panel is open)",
     internalOnly: true,

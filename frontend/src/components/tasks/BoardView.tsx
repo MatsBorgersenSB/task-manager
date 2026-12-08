@@ -48,6 +48,7 @@ type BoardViewProps = {
   dependencies?: TaskDependency[];
   mode: TaskViewMode;
   isProjectShared?: boolean;
+  showClientFields?: boolean;
   canEdit?: boolean;
   buckets: ProjectBucket[];
   labels: ProjectBoardLabel[];
@@ -105,6 +106,7 @@ function BoardCard({
   dependencies,
   labels,
   canEdit,
+  showClientFields = true,
   subtaskMode,
   isSubtaskExpanded,
   onToggleExpandSubtasks,
@@ -120,6 +122,7 @@ function BoardCard({
   dependencies: TaskDependency[];
   labels: ProjectBoardLabel[];
   canEdit: boolean;
+  showClientFields?: boolean;
   subtaskMode: BoardSubtaskDisplayMode;
   isSubtaskExpanded: boolean;
   onToggleExpandSubtasks: () => void;
@@ -132,7 +135,7 @@ function BoardCard({
 }) {
   const displayId = taskDisplayId(task, allTasks);
   const title = (task.Issue ?? "").trim() || `Task #${displayId}`;
-  const comment = (task["CE Comments"] ?? "").trim();
+  const comment = showClientFields ? (task["CE Comments"] ?? "").trim() : "";
   const progress = getSubtaskProgressForTask(task._uuid, allTasks);
   const descendants = useMemo(
     () => (progress ? getDescendantTasks(allTasks, task._uuid) : []),
@@ -157,7 +160,7 @@ function BoardCard({
       : toLabel || fromLabel;
   const area = formatAreaCodeOnly(task.areaCode);
   const owners = parseSbOwners(task["SB Owner"]);
-  const responsible = (task.Responsible ?? "").trim();
+  const responsible = showClientFields ? (task.Responsible ?? "").trim() : "";
   const people = owners.length > 0 ? owners : responsible ? [responsible] : [];
   const activeLabelIds = new Set(taskLabelIds(task));
   const activeLabels = labels.filter((label) => activeLabelIds.has(label.id));
@@ -417,6 +420,7 @@ export default function BoardView({
   dependencies = [],
   mode,
   isProjectShared = true,
+  showClientFields = true,
   canEdit = false,
   buckets,
   labels,
@@ -450,15 +454,31 @@ export default function BoardView({
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const effectiveShowClientFields =
+    mode === "client" || (isProjectShared && showClientFields);
+
   const groupOptions = useMemo(
     () =>
       boardGroupByOptions(
         mode,
         buckets.length > 0 || Boolean(onCreateBucket),
-        { isProjectShared }
+        { isProjectShared, showClientFields: effectiveShowClientFields }
       ),
-    [mode, buckets.length, onCreateBucket, isProjectShared]
+    [
+      mode,
+      buckets.length,
+      onCreateBucket,
+      isProjectShared,
+      effectiveShowClientFields,
+    ]
   );
+
+  const effectiveGroupBy: BoardGroupBy = useMemo(() => {
+    if (groupOptions.some((opt) => opt.id === groupBy)) {
+      return groupBy;
+    }
+    return groupOptions[0]?.id ?? (mode === "internal" ? "sb_status" : "status");
+  }, [groupOptions, groupBy, mode]);
 
   const boardSourceTasks = useMemo(
     () => resolveBoardTasksForSubtaskMode(tasks, allTasks, subtaskMode),
@@ -479,8 +499,8 @@ export default function BoardView({
   );
 
   const boardBuckets = useMemo(
-    () => buildBoardBuckets(filteredTasks, groupBy, buckets),
-    [filteredTasks, groupBy, buckets]
+    () => buildBoardBuckets(filteredTasks, effectiveGroupBy, buckets),
+    [filteredTasks, effectiveGroupBy, buckets]
   );
 
   const parentCardsWithSubtasksIds = useMemo(
@@ -548,7 +568,7 @@ export default function BoardView({
     setDropBucketId(null);
     if (!task) return;
     try {
-      await onMoveTask(task, groupBy, bucketId);
+      await onMoveTask(task, effectiveGroupBy, bucketId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not move task.");
     }
@@ -560,7 +580,7 @@ export default function BoardView({
     setAdding(true);
     setError(null);
     try {
-      await onQuickAdd(title, bucketId, groupBy);
+      await onQuickAdd(title, bucketId, effectiveGroupBy);
       setDraftTitle("");
       setAddingBucketId(null);
     } catch (err) {
@@ -629,7 +649,7 @@ export default function BoardView({
           <label className="flex items-center gap-1.5 text-xs text-primary/80">
             <span className="font-semibold">Group by</span>
             <select
-              value={groupBy}
+              value={effectiveGroupBy}
               onChange={(event) =>
                 changeGroupBy(event.target.value as BoardGroupBy)
               }
@@ -643,7 +663,7 @@ export default function BoardView({
               ))}
             </select>
           </label>
-          {canEdit && onCreateBucket && groupBy !== "custom" ? (
+          {canEdit && onCreateBucket && effectiveGroupBy !== "custom" ? (
             <button
               type="button"
               onClick={() => changeGroupBy("custom")}
@@ -742,6 +762,7 @@ export default function BoardView({
                       dependencies={dependencies}
                       labels={labels}
                       canEdit={canEdit}
+                      showClientFields={effectiveShowClientFields}
                       subtaskMode={subtaskMode}
                       isSubtaskExpanded={expandedCardIds.has(task._uuid)}
                       onToggleExpandSubtasks={() =>
@@ -823,7 +844,7 @@ export default function BoardView({
             );
           })}
 
-          {canEdit && onCreateBucket && groupBy === "custom" ? (
+          {canEdit && onCreateBucket && effectiveGroupBy === "custom" ? (
             <section className="flex w-64 shrink-0 flex-col rounded-xl border border-dashed border-border/80 bg-white/60 p-3">
               <p className="text-sm font-semibold text-primary">New bucket</p>
               <form

@@ -1,6 +1,7 @@
 "use client";
 
 import ColumnVisibilityMenu from "@/components/tasks/ColumnVisibilityMenu";
+import FieldScopeToggle from "@/components/tasks/FieldScopeToggle";
 import ViewModeTabs, { type TaskViewTab } from "@/components/tasks/ViewModeTabs";
 import ExportMenu from "@/components/shared/ExportMenu";
 import type { ActiveFilterChip } from "@/lib/tasks/activeFilterChips";
@@ -148,6 +149,13 @@ export default function TaskWorkspaceToolbar({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {mode === "internal" && isProjectShared && onToggleClientColumns ? (
+            <FieldScopeToggle
+              showClientFields={showClientColumns}
+              onChange={onToggleClientColumns}
+            />
+          ) : null}
+
           {onToggleSequence ? (
             <button
               type="button"

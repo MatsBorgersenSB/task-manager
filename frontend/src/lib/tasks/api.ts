@@ -14,9 +14,12 @@ import {
 } from "@/lib/tasks/db-mapper";
 import {
   isMissingColumnError,
+  isSchemaFeatureMarkedMissing,
+  markSchemaFeatureMissing,
   selectWithColumnFallback,
   writeWithOptionalColumnFallback,
 } from "@/lib/supabase/schemaFallback";
+import { PROFILE_DISPLAY_NAME_FEATURE } from "@/lib/tasks/userAttribution";
 import { isClientVisibleTask } from "@/lib/tasks/visibility";
 import { logTaskEvent } from "@/lib/tasks/activityLogging";
 import { sanitizeTaskForExternal } from "@/lib/tasks/taskLinks";
@@ -771,32 +774,35 @@ function mapProfilesToAppUsers(rows: ProfileRow[]): AppUser[] {
 export async function fetchAppUsers(): Promise<AppUser[]> {
   const supabase = createClient();
 
-  const withDisplayName = await supabase
-    .from("profiles")
-    .select("id, email, display_name")
-    .in("role", ["admin", "internal"])
-    .order("email");
-
-  if (!withDisplayName.error) {
-    return mapProfilesToAppUsers((withDisplayName.data ?? []) as ProfileRow[]);
-  }
-
-  // Older DBs may not have display_name yet — fall back without it.
-  if (isMissingColumnError(withDisplayName.error, "display_name")) {
-    const fallback = await supabase
+  if (!isSchemaFeatureMarkedMissing(PROFILE_DISPLAY_NAME_FEATURE)) {
+    const withDisplayName = await supabase
       .from("profiles")
-      .select("id, email")
+      .select("id, email, display_name")
       .in("role", ["admin", "internal"])
       .order("email");
 
-    if (fallback.error) {
-      console.error("fetchAppUsers failed:", fallback.error.message);
-      return [];
+    if (!withDisplayName.error) {
+      return mapProfilesToAppUsers((withDisplayName.data ?? []) as ProfileRow[]);
     }
 
-    return mapProfilesToAppUsers((fallback.data ?? []) as ProfileRow[]);
+    if (isMissingColumnError(withDisplayName.error, "display_name")) {
+      markSchemaFeatureMissing(PROFILE_DISPLAY_NAME_FEATURE);
+    } else {
+      console.error("fetchAppUsers failed:", withDisplayName.error.message);
+      return [];
+    }
   }
 
-  console.error("fetchAppUsers failed:", withDisplayName.error.message);
-  return [];
+  const fallback = await supabase
+    .from("profiles")
+    .select("id, email")
+    .in("role", ["admin", "internal"])
+    .order("email");
+
+  if (fallback.error) {
+    console.error("fetchAppUsers failed:", fallback.error.message);
+    return [];
+  }
+
+  return mapProfilesToAppUsers((fallback.data ?? []) as ProfileRow[]);
 }

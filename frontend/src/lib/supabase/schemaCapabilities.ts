@@ -1,5 +1,7 @@
 import { createClient } from "@/lib/supabase/client";
 import {
+  clearMissingSchemaCache,
+  clearSelectFallbackCache,
   isMissingColumnError,
   isMissingTableError,
   type SelectQueryResult,
@@ -73,6 +75,8 @@ export async function getSchemaCapabilities(): Promise<SchemaCapabilities> {
 export function clearSchemaCapabilitiesCache(): void {
   cached = null;
   probePromise = null;
+  clearMissingSchemaCache();
+  clearSelectFallbackCache();
 }
 
 export function migrationHint(feature: keyof SchemaCapabilities): string {

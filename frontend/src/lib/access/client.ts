@@ -24,8 +24,14 @@ async function postAccess(path: string, body: Record<string, unknown>) {
   return response.json() as Promise<Record<string, unknown>>;
 }
 
+const ACCESS_TRACKING_SKIPPED_KEY = "sb_access_tracking_skipped";
+
 export async function beginAccessSession(authProvider = "email"): Promise<string | null> {
   if (typeof window === "undefined") return null;
+
+  if (sessionStorage.getItem(ACCESS_TRACKING_SKIPPED_KEY) === "1") {
+    return null;
+  }
 
   const existing = sessionStorage.getItem(ACCESS_SESSION_STORAGE_KEY);
   if (existing) {
@@ -44,6 +50,11 @@ export async function beginAccessSession(authProvider = "email"): Promise<string
       browser: parsed.browser,
       platform: parsed.platform,
     });
+
+    if (result.skipped) {
+      sessionStorage.setItem(ACCESS_TRACKING_SKIPPED_KEY, "1");
+      return null;
+    }
 
     const sessionId = result.sessionId as string | undefined;
     if (sessionId) {

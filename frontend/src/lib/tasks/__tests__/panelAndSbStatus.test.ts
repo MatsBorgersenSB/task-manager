@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SB_STATUS_OPTIONS } from "../constants";
-import { buildBoardBuckets } from "../boardBuckets";
+import { boardGroupByOptions, buildBoardBuckets } from "../boardBuckets";
 import { isStartedOrCompletedStatus } from "../dependencies";
 import {
   HIDEABLE_CLIENT_PANEL_FIELDS,
@@ -159,5 +159,64 @@ test("buildPanelFieldSections forces client fields hidden when isProjectShared i
       `Expected client field ${col.fieldName} to be hidden on internal-only project`
     );
   }
+});
+
+test("getTableColumns hides all client-facing fields when showClientColumns is false on a shared project", () => {
+  const sbOnlyCols = getTableColumns("internal", {
+    isProjectShared: true,
+    showClientColumns: false,
+    showOptionalColumns: true,
+  });
+  const sbOnlyFieldNames = sbOnlyCols.map((col) => col.fieldName).filter(Boolean);
+
+  for (const clientField of HIDEABLE_CLIENT_PANEL_FIELDS) {
+    assert.equal(
+      sbOnlyFieldNames.includes(clientField),
+      false,
+      `Expected client-facing column ${clientField} to be hidden in SB Internal only view`
+    );
+  }
+
+  // SB Internal fields and Task Visibility remain visible on shared projects
+  assert.equal(sbOnlyFieldNames.includes("SB Status"), true);
+  assert.equal(sbOnlyFieldNames.includes("SB Priority"), true);
+  assert.equal(sbOnlyFieldNames.includes("SB Owner"), true);
+  assert.equal(sbOnlyFieldNames.includes("Visibility"), true);
+  assert.equal(sbOnlyFieldNames.includes("Response or Action taken by SB"), true);
+
+  // When showClientColumns is true, all client-facing columns appear
+  const allCols = getTableColumns("internal", {
+    isProjectShared: true,
+    showClientColumns: true,
+    showOptionalColumns: true,
+  });
+  const allFieldNames = allCols.map((col) => col.fieldName).filter(Boolean);
+  for (const clientField of HIDEABLE_CLIENT_PANEL_FIELDS) {
+    assert.equal(
+      allFieldNames.includes(clientField),
+      true,
+      `Expected client-facing column ${clientField} to appear when showClientColumns is true`
+    );
+  }
+});
+
+test("boardGroupByOptions hides client-facing grouping options when showClientFields is false", () => {
+  const sbOnly = boardGroupByOptions("internal", true, {
+    isProjectShared: true,
+    showClientFields: false,
+  });
+  assert.deepEqual(
+    sbOnly.map((opt) => opt.id),
+    ["custom", "sb_status", "area"]
+  );
+
+  const withClient = boardGroupByOptions("internal", true, {
+    isProjectShared: true,
+    showClientFields: true,
+  });
+  assert.deepEqual(
+    withClient.map((opt) => opt.id),
+    ["custom", "sb_status", "status", "area", "priority", "responsible"]
+  );
 });
 

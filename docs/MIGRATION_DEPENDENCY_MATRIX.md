@@ -169,3 +169,26 @@ Compares **what the deployed app expects** against **verified production state**
 | **062** | `tasks.execution_rank` plus external-update guard | tasks table, `is_internal_user()`, guard trigger from **060** | Yes. The column is additive. The guard function is replaced in full, so run **060** first on a database that does not already have `guard_external_task_update`. |
 
 Until **062** is applied, the internal sequence control reports that the order could not be saved. Client task selects never request `execution_rank`.
+
+## 063 — integration tokens & MCP opt-in (Phase 1)
+
+| Migration | Purpose | Requires | Safe alone? |
+|-----------|---------|----------|-------------|
+| **063** | `projects.mcp_enabled` (default `false`) + `public.integration_tokens` (admin-only RLS) | `projects`, `profiles`, `is_admin()` | Yes. Additive only; client-shared projects stay disabled for MCP until explicitly opted in. |
+
+Until **063** is applied, `/api/mcp` rejects requests cleanly (no tokens exist) and read-service queries fail closed on client-shared projects if `mcp_enabled` is absent.
+
+## Live schema audit (2026-11-27, `albelxghvdxwooskyzfe`)
+
+Verified via PostgREST OpenAPI schema + read-only probes:
+
+- **Present in prod:** `projects` (incl. lifecycle + template cols), `project_lifecycle_events`, `project_users`, `tasks` (incl. `parent_task_id`, `is_milestone`, `is_critical`, `template_notes`, `source_template_task_id`, `acknowledged_by`, `acknowledged_at`, `links`, `visibility_scope`), `task_dependencies`, `project_templates` (incl. `slug`), `project_template_tasks`, `project_template_task_dependencies`, `comments`, `activity_logs`, `project_activity`, `user_notifications`, `conversations`, `conversation_participants`, `messages`, `areas`, `profiles` (base cols), and RPCs `is_admin`, `is_internal_user`, `ensure_user_profile`, `transition_project_lifecycle`, `permanently_delete_project`, `get_project_delete_impact`, `admin_get_lifecycle_dashboard`, `instantiate_project_from_template`, `renumber_project_tasks`, `set_task_display_number`, `admin_list_denied_user_ids`, `admin_set_user_access`.
+- **Missing in prod (causes Postgres `42703` & PostgREST `PGRST202`/`PGRST205` errors):**
+  - `003` / `004` / `053`: `invites`, `audit_logs`, `write_audit_log`, `admin_update_user_role`, `admin_create_invite`, `admin_update_user_email`
+  - `017` / `020`: `conversation_participants.last_read_at`, `ensure_chat_participants`
+  - `050`: `profiles.(display_name, last_login_at, last_activity_at)`, `user_login_sessions`, Access Center RPCs (`record_user_login`, `record_user_activity`, `end_user_login_session`, `admin_get_access_directory`, `admin_get_user_access_detail`, `admin_get_recent_suspicious_logins`)
+  - `052`: `user_notifications.(actor_user_id, event_type)`, `project_activity.(updated_by, updated_at)`, `comments.(updated_by, updated_at)`
+  - `057`: `project_buckets`, `project_board_labels`, `tasks.(bucket_id, board_label_ids)`
+  - `060` / `062`: `can_access_project`, hardened `tasks`/`task_dependencies`/template RLS, `tasks.execution_rank`, `guard_external_task_update` trigger
+- **Consolidated idempotent repair script:** `supabase/fixes/apply_missing_prod_migrations.sql` (run once in Supabase SQL Editor).
+

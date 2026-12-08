@@ -2,6 +2,8 @@ import { createClient } from "@/lib/supabase/client";
 import {
   isMissingColumnError,
   isMissingTableError,
+  isSchemaFeatureMarkedMissing,
+  markSchemaFeatureMissing,
 } from "@/lib/supabase/schemaFallback";
 import { supabaseErrorMessage } from "@/lib/tasks/db-mapper";
 import {
@@ -9,6 +11,8 @@ import {
   type ProjectBoardLabel,
   type ProjectBucket,
 } from "@/lib/tasks/boardMeta";
+
+const BOARD_META_TABLES_FEATURE = "board_meta_tables";
 
 function isBoardSchemaMissing(error: { message?: string; code?: string } | null): boolean {
   return (
@@ -22,6 +26,10 @@ function isBoardSchemaMissing(error: { message?: string; code?: string } | null)
 export async function fetchProjectBuckets(
   projectId: string
 ): Promise<ProjectBucket[]> {
+  if (isSchemaFeatureMarkedMissing(BOARD_META_TABLES_FEATURE)) {
+    return [];
+  }
+
   const supabase = createClient();
   const { data, error } = await supabase
     .from("project_buckets")
@@ -31,7 +39,10 @@ export async function fetchProjectBuckets(
     .order("created_at", { ascending: true });
 
   if (error) {
-    if (isBoardSchemaMissing(error)) return [];
+    if (isBoardSchemaMissing(error)) {
+      markSchemaFeatureMissing(BOARD_META_TABLES_FEATURE);
+      return [];
+    }
     throw new Error(supabaseErrorMessage(error));
   }
 
@@ -100,6 +111,10 @@ export async function deleteProjectBucket(bucketId: string): Promise<void> {
 export async function fetchProjectBoardLabels(
   projectId: string
 ): Promise<ProjectBoardLabel[]> {
+  if (isSchemaFeatureMarkedMissing(BOARD_META_TABLES_FEATURE)) {
+    return [];
+  }
+
   const supabase = createClient();
   const { data, error } = await supabase
     .from("project_board_labels")
@@ -109,7 +124,10 @@ export async function fetchProjectBoardLabels(
     .order("created_at", { ascending: true });
 
   if (error) {
-    if (isBoardSchemaMissing(error)) return [];
+    if (isBoardSchemaMissing(error)) {
+      markSchemaFeatureMissing(BOARD_META_TABLES_FEATURE);
+      return [];
+    }
     throw new Error(supabaseErrorMessage(error));
   }
 
@@ -158,8 +176,19 @@ export async function ensureDefaultBoardMeta(projectId: string): Promise<{
   buckets: ProjectBucket[];
   labels: ProjectBoardLabel[];
 }> {
+  if (isSchemaFeatureMarkedMissing(BOARD_META_TABLES_FEATURE)) {
+    return { buckets: [], labels: [] };
+  }
+
   let buckets = await fetchProjectBuckets(projectId);
+  if (isSchemaFeatureMarkedMissing(BOARD_META_TABLES_FEATURE)) {
+    return { buckets: [], labels: [] };
+  }
+
   let labels = await fetchProjectBoardLabels(projectId);
+  if (isSchemaFeatureMarkedMissing(BOARD_META_TABLES_FEATURE)) {
+    return { buckets: [], labels: [] };
+  }
 
   if (buckets.length === 0) {
     try {

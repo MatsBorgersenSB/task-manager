@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import AppModal from "@/components/shared/AppModal";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import ParentTaskPickerModal from "@/components/tasks/ParentTaskPickerModal";
 import TaskAcknowledgeSection from "@/components/tasks/TaskAcknowledgeSection";
+import FieldScopeToggle from "@/components/tasks/FieldScopeToggle";
 import TaskActivitySection from "@/components/tasks/TaskActivitySection";
 import TaskCommentSection from "@/components/tasks/TaskCommentSection";
 import TaskLinksSection from "@/components/tasks/TaskLinksSection";
@@ -44,6 +46,7 @@ import {
   applyUpdatedAreaToDraft,
   emptyPanelDraft,
   getAreaInputForSave,
+  getPanelDraftValue,
   mergePanelDraftFromTask,
   panelDraftEquals,
   saveTaskPanel,
@@ -55,6 +58,20 @@ import {
   type TaskPanelDraft,
 } from "@/lib/tasks/taskPanel";
 import {
+  canRedoDraft,
+  canUndoDraft,
+  computeTextEditMeta,
+  createDraftHistory,
+  recordDraftChange,
+  redoDraftChange,
+  resetDraftHistory,
+  resolveKeyboardCommand,
+  syncDraftHistoryPresent,
+  undoDraftChange,
+  type TaskDraftHistoryState,
+} from "@/lib/tasks/draftHistory";
+import {
+  AREA_CUSTOM_VALUE,
   findAreaInListById,
   findAreaRecordByCode,
   type Area,
@@ -76,9 +93,19 @@ const PANEL_DEFAULT_WIDTH = 480;
 const MIN_WIDTH = 360;
 const MAX_WIDTH = 860;
 const MOBILE_PANEL_MAX_WIDTH = 767;
-const PANEL_AUTO_SAVE_DEBOUNCE_MS = 900;
+const JUST_SAVED_NOTICE_MS = 2500;
+
+const TEXT_DRAFT_FIELDS = new Set<string>([
+  "Issue",
+  "Responsible",
+  "CE Comments",
+  "Response or Action taken by SB",
+  "Risk Comment",
+  "SB Note",
+]);
 
 type PanelActiveTab = "overview" | "comments" | "activity";
+type PendingNavigation = { type: "close" } | { type: "openTask"; task: Task };
 
 function useMobilePanelLayout(): boolean {
   const [isMobile, setIsMobile] = useState(false);
@@ -178,6 +205,9 @@ type TaskPanelProps = {
   onManageLinks?: (task: Task) => void;
   projectId?: string | null;
   isProjectShared?: boolean;
+  /** Controlled toggle for showing client-facing fields in internal mode (false = SB Internal only). */
+  showClientFields?: boolean;
+  onShowClientFieldsChange?: (show: boolean) => void;
   mode?: TaskViewMode;
   users?: AppUser[];
   onCommentsChanged?: () => void;
@@ -212,6 +242,8 @@ export default function TaskPanel({
   onManageLinks,
   projectId = null,
   isProjectShared = true,
+  showClientFields: showClientFieldsProp,
+  onShowClientFieldsChange,
   mode = "internal",
   users = [],
   onCommentsChanged,
@@ -241,18 +273,24 @@ export default function TaskPanel({
     reload: reloadComments,
   } = useTaskComments(taskId, mode);
 
-  const [draft, setDraft] = useState<TaskPanelDraft>(() =>
-    task ? taskToPanelDraft(task, areas) : emptyPanelDraft()
+  const [history, setHistory] = useState<TaskDraftHistoryState>(() =>
+    createDraftHistory(task ? taskToPanelDraft(task, areas) : emptyPanelDraft())
   );
+  const draft = history.present;
+  const canUndo = canUndoDraft(history);
+  const canRedo = canRedoDraft(history);
   const [createdAt, setCreatedAt] = useState(task?._createdAt);
   const [updatedAt, setUpdatedAt] = useState(task?._updatedAt);
   const [updatedBy, setUpdatedBy] = useState(task?._updatedBy);
   const [saving, setSaving] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [areaNotice, setAreaNotice] = useState<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pendingNavigation, setPendingNavigation] =
+    useState<PendingNavigation | null>(null);
   const [taskNumberDraft, setTaskNumberDraft] = useState(() =>
     task != null ? taskDisplayId(task, allTasks) : ""
   );
@@ -272,22 +310,31 @@ export default function TaskPanel({
   );
   const latestDraftRef = useRef<TaskPanelDraft>(draft);
   latestDraftRef.current = draft;
-  const createInFlightRef = useRef(false);
+  const saveInFlightRef = useRef(false);
   const openTaskUuidRef = useRef<string | null>(task?._uuid ?? null);
   const [panelWidth, setPanelWidth] = useState(PANEL_DEFAULT_WIDTH);
-  const [showClientFields, setShowClientFields] = useState(false);
+  const [localShowClientFields, setLocalShowClientFields] = useState(false);
 
   useEffect(() => {
-    setShowClientFields(readShowClientPanelFields(false));
+    setLocalShowClientFields(readShowClientPanelFields(false));
   }, []);
 
-  const toggleClientFields = useCallback(() => {
-    setShowClientFields((prev) => {
-      const next = !prev;
-      persistShowClientPanelFields(next);
-      return next;
-    });
-  }, []);
+  const showClientFields =
+    showClientFieldsProp !== undefined
+      ? showClientFieldsProp
+      : localShowClientFields;
+
+  const setShowClientFieldsValue = useCallback(
+    (next: boolean) => {
+      if (onShowClientFieldsChange) {
+        onShowClientFieldsChange(next);
+      } else {
+        setLocalShowClientFields(next);
+        persistShowClientPanelFields(next);
+      }
+    },
+    [onShowClientFieldsChange]
+  );
   const [isDragging, setIsDragging] = useState(false);
   const [resizeHandleFlash, setResizeHandleFlash] = useState(false);
   const isMobile = useMobilePanelLayout();
@@ -423,11 +470,19 @@ export default function TaskPanel({
 
   const updateSchedule = useCallback(
     (next: { fromDate: string; toDate: string }) => {
-      setDraft((prev) => ({
-        ...prev,
-        interventionDate: next.fromDate,
-        dateDue: next.toDate,
-      }));
+      setError(null);
+      setJustSaved(false);
+      setHistory((prev) =>
+        recordDraftChange(
+          prev,
+          {
+            ...prev.present,
+            interventionDate: next.fromDate,
+            dateDue: next.toDate,
+          },
+          { fieldKey: "Schedule", kind: "discrete" }
+        )
+      );
     },
     []
   );
@@ -463,10 +518,13 @@ export default function TaskPanel({
     Boolean(onMoveToSubtask && activeTask) &&
     (isSubtask ? canReparent : canMoveToSubtask);
 
+  const effectiveShowClientFields =
+    !isInternal || (isProjectShared && showClientFields);
+
   const clientComments = commentsForType("client");
   const internalComments = commentsForType("internal");
   const totalCommentsCount =
-    (isProjectShared ? clientComments.length : 0) +
+    (isProjectShared && effectiveShowClientFields ? clientComments.length : 0) +
     (isInternal ? internalComments.length : 0);
 
   const runSubtaskAction = useCallback(
@@ -521,35 +579,20 @@ export default function TaskPanel({
   );
 
   useEffect(() => {
+    if (!justSaved) return;
+    const timer = window.setTimeout(
+      () => setJustSaved(false),
+      JUST_SAVED_NOTICE_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [justSaved]);
+
+  useEffect(() => {
     const next = task ? taskToPanelDraft(task, areas) : emptyPanelDraft();
     const taskUuid = task?._uuid ?? null;
     const prevTaskUuid = openTaskUuidRef.current;
     const switchedTask = taskUuid !== prevTaskUuid;
     openTaskUuidRef.current = taskUuid;
-
-    if (
-      switchedTask &&
-      prevTaskUuid &&
-      !readOnly &&
-      !panelDraftEquals(latestDraftRef.current, lastSavedRef.current)
-    ) {
-      const pendingDraft = latestDraftRef.current;
-      const previousDraft = lastSavedRef.current;
-      void saveTaskPanel(
-        mode,
-        prevTaskUuid,
-        pendingDraft,
-        areas,
-        previousDraft,
-        projectId
-      )
-        .then((res) => {
-          onUpdated?.(res.task);
-        })
-        .catch(() => {
-          // Best-effort background flush when switching rows rapidly
-        });
-    }
 
     setActiveTask(task);
     setCreatedAt(task?._createdAt);
@@ -558,34 +601,41 @@ export default function TaskPanel({
     setError(null);
 
     if (switchedTask) {
-      setDraft(next);
+      setHistory(resetDraftHistory(next));
       lastSavedRef.current = next;
       setTaskNumberDraft(task != null ? taskDisplayId(task, allTasks) : "");
       setNumberError(null);
       setEditingNumber(false);
       setActionsMenuOpen(false);
+      setPendingNavigation(null);
+      setJustSaved(false);
+      setAreaNotice(null);
       return;
     }
 
-    setDraft((current) => {
-      if (panelDraftEquals(current, lastSavedRef.current)) {
+    setHistory((current) => {
+      if (panelDraftEquals(current.present, lastSavedRef.current)) {
         const merged = mergePanelDraftFromTask(lastSavedRef.current, next);
         lastSavedRef.current = merged;
-        return merged;
+        return syncDraftHistoryPresent(current, merged);
       }
       return current;
     });
-  }, [task, areas, mode, onUpdated, projectId, readOnly]);
+  }, [task, areas, allTasks]);
 
   useEffect(() => {
-    setDraft((prev) => {
+    setHistory((current) => {
+      const prev = current.present;
       const areaId = resolveAreaIdFromDraft(prev, areas);
-      if (!areaId) return prev;
+      if (!areaId) return current;
 
       const byId = findAreaInListById(areaId, areas);
       if (!byId) {
-        if (areaId === prev.areaSelectedId) return prev;
-        return { ...prev, areaSelectedId: areaId };
+        if (areaId === prev.areaSelectedId) return current;
+        return syncDraftHistoryPresent(current, {
+          ...prev,
+          areaSelectedId: areaId,
+        });
       }
 
       if (
@@ -593,29 +643,39 @@ export default function TaskPanel({
         prev.areaSelectedValue === byId.code &&
         prev.areaEditName === byId.name
       ) {
-        return prev;
+        return current;
       }
 
-      return applyUpdatedAreaToDraft(prev, byId);
+      return syncDraftHistoryPresent(current, applyUpdatedAreaToDraft(prev, byId));
     });
   }, [areas]);
 
-  const flushSaveNow = useCallback(async () => {
-    if (readOnly) return;
-    if (panelDraftEquals(latestDraftRef.current, lastSavedRef.current)) return;
-    if (!taskId && !latestDraftRef.current.title.trim()) return;
-    if (!taskId && createInFlightRef.current) return;
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (readOnly) return false;
+    if (saveInFlightRef.current) return false;
 
     const currentDraft = latestDraftRef.current;
     const previousDraft = lastSavedRef.current;
-    const { isCustom, areaInput } = getAreaInputForSave(currentDraft, areas);
-    if (isCustom && !areaInput) return;
-
-    setSaving(true);
     const creating = taskId === null;
-    if (creating) {
-      createInFlightRef.current = true;
+
+    if (creating && !currentDraft.title.trim()) {
+      setError("Enter a task title before saving.");
+      return false;
     }
+
+    if (!creating && panelDraftEquals(currentDraft, previousDraft)) {
+      return true;
+    }
+
+    const { isCustom, areaInput } = getAreaInputForSave(currentDraft, areas);
+    if (isCustom && !areaInput) {
+      setError("Area name cannot be empty.");
+      return false;
+    }
+
+    saveInFlightRef.current = true;
+    setSaving(true);
+    setError(null);
 
     try {
       const result = await saveTaskPanel(
@@ -637,15 +697,23 @@ export default function TaskPanel({
         result.updatedArea
       );
       lastSavedRef.current = savedDraft;
-      setDraft(savedDraft);
+      setHistory((prev) => syncDraftHistoryPresent(prev, savedDraft));
       setCreatedAt(saved._createdAt);
       setUpdatedAt(saved._updatedAt);
       setUpdatedBy(saved._updatedBy);
+      setAreaNotice(
+        result.areaUpdate
+          ? formatAreaCodeChangeMessage(result.areaUpdate) || null
+          : null
+      );
+      setJustSaved(true);
+
       if (creating) {
+        openTaskUuidRef.current = saved._uuid;
         setActiveTask(saved);
-        createInFlightRef.current = false;
         onCreated?.(saved);
       } else {
+        setActiveTask(saved);
         onUpdated?.(saved);
         if (isInternal && projectId && previousDraft) {
           void notifyPanelSaveChanges({
@@ -657,13 +725,21 @@ export default function TaskPanel({
           });
         }
       }
-    } catch {
-      // Handled by inline error state if panel remains open
+      return true;
+    } catch (err) {
+      setAreaNotice(null);
+      setJustSaved(false);
+      setError(
+        err instanceof AreaUpdateError
+          ? AREA_UPDATE_USER_MESSAGE
+          : err instanceof Error
+            ? err.message
+            : "Failed to save."
+      );
+      return false;
     } finally {
+      saveInFlightRef.current = false;
       setSaving(false);
-      if (creating && createInFlightRef.current) {
-        createInFlightRef.current = false;
-      }
     }
   }, [
     areas,
@@ -678,131 +754,155 @@ export default function TaskPanel({
     users,
   ]);
 
+  const handleUndo = useCallback(() => {
+    if (readOnly || saving) return;
+    setError(null);
+    setJustSaved(false);
+    setHistory((prev) => undoDraftChange(prev));
+  }, [readOnly, saving]);
+
+  const handleRedo = useCallback(() => {
+    if (readOnly || saving) return;
+    setError(null);
+    setJustSaved(false);
+    setHistory((prev) => redoDraftChange(prev));
+  }, [readOnly, saving]);
+
+  const executeNavigation = useCallback(
+    (nav: PendingNavigation) => {
+      if (nav.type === "close") {
+        onClose();
+      } else {
+        onOpenSubtask?.(nav.task);
+      }
+    },
+    [onClose, onOpenSubtask]
+  );
+
   const handleClosePanel = useCallback(() => {
-    void flushSaveNow();
+    if (
+      !readOnly &&
+      !panelDraftEquals(latestDraftRef.current, lastSavedRef.current)
+    ) {
+      setPendingNavigation({ type: "close" });
+      return;
+    }
     onClose();
-  }, [flushSaveNow, onClose]);
+  }, [onClose, readOnly]);
+
+  const requestOpenTask = useCallback(
+    (targetTask: Task) => {
+      if (!onOpenSubtask) return;
+      if (
+        !readOnly &&
+        !panelDraftEquals(latestDraftRef.current, lastSavedRef.current)
+      ) {
+        setPendingNavigation({ type: "openTask", task: targetTask });
+        return;
+      }
+      onOpenSubtask(targetTask);
+    },
+    [onOpenSubtask, readOnly]
+  );
+
+  const handleDiscardAndNavigate = useCallback(() => {
+    if (!pendingNavigation) return;
+    const nav = pendingNavigation;
+    setPendingNavigation(null);
+    setHistory(resetDraftHistory(lastSavedRef.current));
+    setError(null);
+    executeNavigation(nav);
+  }, [executeNavigation, pendingNavigation]);
+
+  const handleSaveAndNavigate = useCallback(async () => {
+    if (!pendingNavigation) return;
+    const nav = pendingNavigation;
+    const ok = await handleSave();
+    if (!ok) {
+      setPendingNavigation(null);
+      return;
+    }
+    setPendingNavigation(null);
+    executeNavigation(nav);
+  }, [executeNavigation, handleSave, pendingNavigation]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
-      if (deleteConfirmOpen) {
-        if (!deleting) setDeleteConfirmOpen(false);
+      if (event.key === "Escape") {
+        if (deleteConfirmOpen) {
+          if (!deleting) setDeleteConfirmOpen(false);
+          return;
+        }
+        if (moveModalOpen) {
+          if (!moveLoading) setMoveModalOpen(false);
+          return;
+        }
+        if (pendingNavigation) {
+          if (!saving) setPendingNavigation(null);
+          return;
+        }
+        if (actionsMenuOpen) {
+          setActionsMenuOpen(false);
+          return;
+        }
+        handleClosePanel();
         return;
       }
-      if (moveModalOpen) {
-        if (!moveLoading) setMoveModalOpen(false);
+
+      if (readOnly || deleteConfirmOpen || moveModalOpen || pendingNavigation) {
         return;
       }
-      if (actionsMenuOpen) {
-        setActionsMenuOpen(false);
+
+      const command = resolveKeyboardCommand(event);
+      if (!command) return;
+
+      if (command === "save") {
+        event.preventDefault();
+        void handleSave();
         return;
       }
-      handleClosePanel();
+
+      const targetEl = event.target instanceof HTMLElement ? event.target : null;
+      const inNativeUndoZone =
+        editingNumber ||
+        Boolean(targetEl?.closest('[data-native-undo="true"]'));
+      const inNonOverviewEditable =
+        !isNew &&
+        activeTab !== "overview" &&
+        Boolean(
+          targetEl?.closest("input, textarea, [contenteditable='true']")
+        );
+
+      if (inNativeUndoZone || inNonOverviewEditable) {
+        return;
+      }
+
+      event.preventDefault();
+      if (command === "undo") {
+        handleUndo();
+      } else if (command === "redo") {
+        handleRedo();
+      }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [actionsMenuOpen, deleteConfirmOpen, deleting, handleClosePanel, moveLoading, moveModalOpen]);
-
-  useEffect(() => {
-    if (readOnly) return;
-    if (panelDraftEquals(draft, lastSavedRef.current)) return;
-    if (!taskId && !draft.title.trim()) return;
-
-    const timer = window.setTimeout(async () => {
-      if (!taskId && createInFlightRef.current) {
-        return;
-      }
-
-      setSaving(true);
-      const creating = taskId === null;
-      if (creating) {
-        createInFlightRef.current = true;
-      }
-
-      const { isCustom, areaInput } = getAreaInputForSave(draft, areas);
-      if (isCustom && !areaInput) {
-        if (!error) {
-          setError("Area name cannot be empty");
-        }
-        setSaving(false);
-        if (creating) {
-          createInFlightRef.current = false;
-        }
-        return;
-      }
-
-      if (error && areaInput) {
-        setError(null);
-      }
-
-      try {
-        setError(null);
-        const previousDraft = lastSavedRef.current;
-        const result = await saveTaskPanel(
-          mode,
-          taskId,
-          draft,
-          areas,
-          previousDraft,
-          projectId
-        );
-        const saved = result.task;
-        const nextAreas = result.areas ?? areas;
-        if (result.areas) {
-          onAreasChange?.(result.areas);
-        }
-        const savedDraft = syncDraftAfterSave(
-          saved,
-          nextAreas,
-          result.updatedArea
-        );
-        lastSavedRef.current = savedDraft;
-        setDraft(savedDraft);
-        setCreatedAt(saved._createdAt);
-        setUpdatedAt(saved._updatedAt);
-        setUpdatedBy(saved._updatedBy);
-        setAreaNotice(
-          result.areaUpdate
-            ? formatAreaCodeChangeMessage(result.areaUpdate) || null
-            : null
-        );
-
-        if (creating) {
-          setActiveTask(saved);
-          createInFlightRef.current = false;
-          onCreated?.(saved);
-        } else {
-          onUpdated?.(saved);
-          if (isInternal && projectId && previousDraft) {
-            void notifyPanelSaveChanges({
-              previousDraft,
-              nextDraft: savedDraft,
-              task: saved,
-              projectId,
-              users,
-            });
-          }
-        }
-      } catch (err) {
-        setAreaNotice(null);
-        setError(
-          err instanceof AreaUpdateError
-            ? AREA_UPDATE_USER_MESSAGE
-            : err instanceof Error
-              ? err.message
-              : "Failed to save."
-        );
-      } finally {
-        setSaving(false);
-        if (creating && createInFlightRef.current) {
-          createInFlightRef.current = false;
-        }
-      }
-    }, PANEL_AUTO_SAVE_DEBOUNCE_MS);
-
-    return () => window.clearTimeout(timer);
-  }, [areas, draft, error, isInternal, mode, onAreasChange, onCreated, onUpdated, projectId, readOnly, taskId, users]);
+  }, [
+    actionsMenuOpen,
+    activeTab,
+    deleteConfirmOpen,
+    deleting,
+    editingNumber,
+    handleClosePanel,
+    handleRedo,
+    handleSave,
+    handleUndo,
+    isNew,
+    moveLoading,
+    moveModalOpen,
+    pendingNavigation,
+    readOnly,
+    saving,
+  ]);
 
   const updateField = useCallback(
     (fieldName: string, value: string) => {
@@ -827,7 +927,23 @@ export default function TaskPanel({
         }
       }
       setError(null);
-      setDraft((prev) => setPanelDraftField(prev, fieldName, value));
+      setJustSaved(false);
+      setHistory((prev) => {
+        const nextDraft = setPanelDraftField(prev.present, fieldName, value);
+        if (TEXT_DRAFT_FIELDS.has(fieldName)) {
+          const prevVal = getPanelDraftValue(prev.present, fieldName);
+          const prevText = typeof prevVal === "string" ? prevVal : "";
+          return recordDraftChange(
+            prev,
+            nextDraft,
+            computeTextEditMeta(fieldName, prevText, value)
+          );
+        }
+        return recordDraftChange(prev, nextDraft, {
+          fieldKey: fieldName,
+          kind: "discrete",
+        });
+      });
     },
     [activeTask, allTasks, dependencies]
   );
@@ -838,42 +954,91 @@ export default function TaskPanel({
       customAreaInput: string,
       meta?: { areaId?: string; editName?: string }
     ) => {
-      setDraft((prev) => ({
-        ...prev,
-        areaSelectedValue: selectedValue,
-        customAreaInput,
-        areaSelectedId:
-          meta && "areaId" in meta ? (meta.areaId ?? "") : prev.areaSelectedId,
-        areaEditName:
-          meta && "editName" in meta ? (meta.editName ?? "") : prev.areaEditName,
-      }));
+      setError(null);
+      setJustSaved(false);
+      setHistory((prev) => {
+        const current = prev.present;
+        const nextDraft: TaskPanelDraft = {
+          ...current,
+          areaSelectedValue: selectedValue,
+          customAreaInput,
+          areaSelectedId:
+            meta && "areaId" in meta
+              ? (meta.areaId ?? "")
+              : current.areaSelectedId,
+          areaEditName:
+            meta && "editName" in meta
+              ? (meta.editName ?? "")
+              : current.areaEditName,
+        };
+        const isTypingCustomArea =
+          selectedValue === AREA_CUSTOM_VALUE &&
+          current.areaSelectedValue === AREA_CUSTOM_VALUE;
+        return recordDraftChange(
+          prev,
+          nextDraft,
+          isTypingCustomArea
+            ? computeTextEditMeta(
+                "customAreaInput",
+                current.customAreaInput,
+                customAreaInput
+              )
+            : { fieldKey: "Area", kind: "discrete" }
+        );
+      });
     },
     []
   );
 
   const updateAreaEditName = useCallback(
     (name: string) => {
-      setDraft((prev) => {
+      setError(null);
+      setJustSaved(false);
+      setHistory((prev) => {
+        const current = prev.present;
         const areaSelectedId =
-          prev.areaSelectedId.trim() ||
-          findAreaRecordByCode(prev.areaSelectedValue, areas)?.id ||
+          current.areaSelectedId.trim() ||
+          findAreaRecordByCode(current.areaSelectedValue, areas)?.id ||
           "";
-        return { ...prev, areaEditName: name, areaSelectedId };
+        const nextDraft: TaskPanelDraft = {
+          ...current,
+          areaEditName: name,
+          areaSelectedId,
+        };
+        return recordDraftChange(
+          prev,
+          nextDraft,
+          computeTextEditMeta("areaEditName", current.areaEditName, name)
+        );
       });
     },
     [areas]
   );
 
   const updateInterventionDuration = useCallback((days: number, hours: number) => {
-    setDraft((prev) => setInterventionDuration(prev, days, hours));
+    setError(null);
+    setJustSaved(false);
+    setHistory((prev) =>
+      recordDraftChange(
+        prev,
+        setInterventionDuration(prev.present, days, hours),
+        { fieldKey: "Intervention Duration", kind: "discrete" }
+      )
+    );
   }, []);
 
   const toggleSbOwner = useCallback((name: string, checked: boolean) => {
-    setDraft((prev) => {
+    setError(null);
+    setJustSaved(false);
+    setHistory((prev) => {
       const next = checked
-        ? [...prev.sbOwners, name]
-        : prev.sbOwners.filter((owner) => owner !== name);
-      return setPanelDraftField(prev, "SB Owner", next);
+        ? [...prev.present.sbOwners, name]
+        : prev.present.sbOwners.filter((owner) => owner !== name);
+      return recordDraftChange(
+        prev,
+        setPanelDraftField(prev.present, "SB Owner", next),
+        { fieldKey: "SB Owner", kind: "discrete" }
+      );
     });
   }, []);
 
@@ -926,11 +1091,65 @@ export default function TaskPanel({
     }
   }
 
-  const surfaceBlocked = deleteConfirmOpen || moveModalOpen;
+  const surfaceBlocked =
+    deleteConfirmOpen || moveModalOpen || pendingNavigation !== null;
   const isDirty = !panelDraftEquals(draft, lastSavedRef.current);
+  const canSave =
+    !readOnly && !saving && isDirty && (!isNew || Boolean(draft.title.trim()));
 
   return (
     <>
+      <AppModal
+        open={pendingNavigation !== null}
+        onClose={() => {
+          if (!saving) setPendingNavigation(null);
+        }}
+        disableClose={saving}
+        ariaLabelledBy="unsaved-task-changes-title"
+        panelClassName="max-w-md"
+      >
+        <div className={`p-6 ${ui.card}`}>
+          <h3 id="unsaved-task-changes-title" className={ui.sectionTitle}>
+            Unsaved changes
+          </h3>
+          <p className="mt-2 text-sm text-muted">
+            You have unsaved edits on this task. Would you like to save them
+            before leaving?
+          </p>
+          {error ? <p className={`mt-3 ${ui.alertError}`}>{error}</p> : null}
+          <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setPendingNavigation(null)}
+              className={ui.btnSecondary}
+            >
+              Keep editing
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleDiscardAndNavigate}
+              className={ui.btnDangerLg}
+            >
+              Discard
+            </button>
+            <button
+              type="button"
+              disabled={saving || (isNew && !draft.title.trim())}
+              onClick={() => void handleSaveAndNavigate()}
+              className={ui.btnPrimary}
+            >
+              {saving
+                ? "Saving…"
+                : pendingNavigation?.type === "openTask"
+                  ? "Save & continue"
+                  : "Save & close"}
+            </button>
+          </div>
+        </div>
+      </AppModal>
+
       <ConfirmDialog
         open={deleteConfirmOpen}
         title="Delete task?"
@@ -1045,7 +1264,10 @@ export default function TaskPanel({
                 {!isNew ? (
                   !isSubtask && canEditPanel ? (
                     editingNumber ? (
-                      <div className="inline-flex items-center gap-1 rounded border border-border bg-white px-1.5 py-0.5">
+                      <div
+                        data-native-undo="true"
+                        className="inline-flex items-center gap-1 rounded border border-border bg-white px-1.5 py-0.5"
+                      >
                         <span className="text-[11px] font-semibold text-muted">#</span>
                         <input
                           type="number"
@@ -1117,7 +1339,7 @@ export default function TaskPanel({
                 {parentTask ? (
                   <button
                     type="button"
-                    onClick={() => onOpenSubtask?.(parentTask)}
+                    onClick={() => requestOpenTask(parentTask)}
                     className="inline-flex max-w-[14rem] items-center gap-1 truncate rounded-full border border-border/70 bg-white px-2 py-0.5 text-[11px] font-medium text-muted transition hover:border-accent hover:text-accent"
                     title={`Parent task: ${parentTaskDisplayLabel(parentTask, allTasks)}`}
                   >
@@ -1148,7 +1370,7 @@ export default function TaskPanel({
                         allTasks,
                         dependencies
                       )[0];
-                      if (first) onOpenSubtask?.(first.predecessor);
+                      if (first) requestOpenTask(first.predecessor);
                     }}
                     className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100"
                     title="Click to open blocking predecessor task"
@@ -1170,36 +1392,53 @@ export default function TaskPanel({
 
               <div className="flex shrink-0 items-center gap-1.5">
                 {!readOnly ? (
-                  <button
-                    type="button"
-                    disabled={!isDirty || saving}
-                    onClick={() => void flushSaveNow()}
-                    title={
-                      isDirty
-                        ? "Click to save pending changes immediately"
-                        : "All changes saved"
-                    }
-                    aria-live="polite"
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition ${
-                      saving
-                        ? "bg-amber-50 text-amber-800"
-                        : isDirty
-                          ? "cursor-pointer bg-amber-100/80 text-amber-900 hover:bg-amber-200/80"
-                          : "bg-emerald-50 text-emerald-800"
-                    }`}
-                  >
-                    <span
-                      aria-hidden
-                      className={`h-1.5 w-1.5 rounded-full ${
+                  <>
+                    <div className="inline-flex items-center rounded-md border border-border bg-white shadow-sm">
+                      <button
+                        type="button"
+                        disabled={!canUndo || saving}
+                        onClick={handleUndo}
+                        title="Undo (Ctrl+Z)"
+                        aria-label="Undo"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-l-md text-xs font-semibold text-primary transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-35"
+                      >
+                        ↩
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!canRedo || saving}
+                        onClick={handleRedo}
+                        title="Redo (Ctrl+Y or Ctrl+Shift+Z)"
+                        aria-label="Redo"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-r-md border-l border-border/70 text-xs font-semibold text-primary transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-35"
+                      >
+                        ↪
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!canSave}
+                      onClick={() => void handleSave()}
+                      title={
+                        canSave
+                          ? "Save changes (Ctrl+S)"
+                          : isNew
+                            ? "Enter a task title to save"
+                            : "No unsaved changes"
+                      }
+                      aria-live="polite"
+                      className={`inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-semibold shadow-sm transition focus:outline-none focus:ring-2 focus:ring-accent/30 ${
                         saving
-                          ? "animate-pulse bg-amber-500"
-                          : isDirty
-                            ? "bg-amber-600"
-                            : "bg-emerald-500"
+                          ? "cursor-wait bg-accent/80 text-white"
+                          : canSave
+                            ? "cursor-pointer bg-accent text-white hover:bg-accent-dark"
+                            : "cursor-not-allowed border border-border bg-white text-muted"
                       }`}
-                    />
-                    {saving ? "Saving…" : isDirty ? "Save now" : "Saved"}
-                  </button>
+                    >
+                      {saving ? "Saving…" : "Save"}
+                    </button>
+                  </>
                 ) : null}
 
                 {/* Compact Actions Dropdown Menu */}
@@ -1325,6 +1564,14 @@ export default function TaskPanel({
             {deleteError ? (
               <p className="mt-1 text-xs text-red-600">{deleteError}</p>
             ) : null}
+            {error ? (
+              <p
+                role="alert"
+                className="mt-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700"
+              >
+                {error}
+              </p>
+            ) : null}
 
             {/* Highlighted Editable Task Title Banner */}
             <div className="mt-2.5 rounded-lg border border-accent/35 bg-accent/10 px-3 py-2 shadow-sm transition focus-within:border-accent focus-within:bg-white focus-within:ring-2 focus-within:ring-accent/25">
@@ -1336,8 +1583,20 @@ export default function TaskPanel({
                   {isSubtask ? `Subtask #${displayId}` : isNew ? "New Task Title" : `Task #${displayId} — Issue Title`}
                 </label>
                 {!readOnly ? (
-                  <span className="text-[10px] font-medium text-muted">
-                    Click to edit
+                  <span
+                    className={`text-[10px] font-semibold ${
+                      isDirty
+                        ? "text-amber-700"
+                        : justSaved
+                          ? "text-emerald-700"
+                          : "font-medium text-muted"
+                    }`}
+                  >
+                    {isDirty
+                      ? "Unsaved changes"
+                      : justSaved
+                        ? "✓ Saved"
+                        : "Click to edit"}
                   </span>
                 ) : null}
               </div>
@@ -1352,63 +1611,81 @@ export default function TaskPanel({
               />
             </div>
 
-            {/* Clean Navigation Tabs: Overview | Comments | Activity */}
+            {/* Clean Navigation Tabs: Overview | Comments | Activity + Field Scope Toggle */}
             {!isNew ? (
-              <div
-                className="mt-3 flex items-center gap-1 border-t border-border/50 pt-2.5"
-                role="tablist"
-                aria-label="Task panel sections"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "overview"}
-                  onClick={() => setActiveTab("overview")}
-                  className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
-                    activeTab === "overview"
-                      ? "bg-primary text-white shadow-sm"
-                      : "text-muted hover:bg-white hover:text-primary"
-                  }`}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                <div
+                  className="flex items-center gap-1"
+                  role="tablist"
+                  aria-label="Task panel sections"
                 >
-                  Overview
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "comments"}
-                  onClick={() => setActiveTab("comments")}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition ${
-                    activeTab === "comments"
-                      ? "bg-primary text-white shadow-sm"
-                      : "text-muted hover:bg-white hover:text-primary"
-                  }`}
-                >
-                  <span>Comments</span>
-                  {totalCommentsCount > 0 ? (
-                    <span
-                      className={`rounded-full px-1.5 py-px text-[10px] ${
-                        activeTab === "comments"
-                          ? "bg-white/20 text-white"
-                          : "bg-accent/15 text-accent"
-                      }`}
-                    >
-                      {totalCommentsCount}
-                    </span>
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "activity"}
-                  onClick={() => setActiveTab("activity")}
-                  className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
-                    activeTab === "activity"
-                      ? "bg-primary text-white shadow-sm"
-                      : "text-muted hover:bg-white hover:text-primary"
-                  }`}
-                >
-                  Activity
-                </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "overview"}
+                    onClick={() => setActiveTab("overview")}
+                    className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                      activeTab === "overview"
+                        ? "bg-primary text-white shadow-sm"
+                        : "text-muted hover:bg-white hover:text-primary"
+                    }`}
+                  >
+                    Overview
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "comments"}
+                    onClick={() => setActiveTab("comments")}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition ${
+                      activeTab === "comments"
+                        ? "bg-primary text-white shadow-sm"
+                        : "text-muted hover:bg-white hover:text-primary"
+                    }`}
+                  >
+                    <span>Comments</span>
+                    {totalCommentsCount > 0 ? (
+                      <span
+                        className={`rounded-full px-1.5 py-px text-[10px] ${
+                          activeTab === "comments"
+                            ? "bg-white/20 text-white"
+                            : "bg-accent/15 text-accent"
+                        }`}
+                      >
+                        {totalCommentsCount}
+                      </span>
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "activity"}
+                    onClick={() => setActiveTab("activity")}
+                    className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                      activeTab === "activity"
+                        ? "bg-primary text-white shadow-sm"
+                        : "text-muted hover:bg-white hover:text-primary"
+                    }`}
+                  >
+                    Activity
+                  </button>
+                </div>
+
+                {isInternal && isProjectShared ? (
+                  <FieldScopeToggle
+                    size="xs"
+                    showClientFields={showClientFields}
+                    onChange={setShowClientFieldsValue}
+                  />
+                ) : null}
+              </div>
+            ) : isInternal && isProjectShared ? (
+              <div className="mt-3 flex items-center justify-end border-t border-border/50 pt-2.5">
+                <FieldScopeToggle
+                  size="xs"
+                  showClientFields={showClientFields}
+                  onChange={setShowClientFieldsValue}
+                />
               </div>
             ) : null}
           </header>
@@ -1421,27 +1698,6 @@ export default function TaskPanel({
                 <TaskPanelSection
                   title="Properties & Assignment"
                   first
-                  action={
-                    isInternal && isProjectShared ? (
-                      <button
-                        type="button"
-                        onClick={toggleClientFields}
-                        aria-pressed={showClientFields}
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
-                          showClientFields
-                            ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                            : "border-border bg-white text-muted hover:border-accent/40 hover:text-primary"
-                        }`}
-                        title={
-                          showClientFields
-                            ? "Hide client fields (Client Status, Priority, Responsible, Client Comment)"
-                            : "Show client fields (Client Status, Priority, Responsible, Client Comment)"
-                        }
-                      >
-                        <span>{showClientFields ? "Hide client fields" : "Show client fields"}</span>
-                      </button>
-                    ) : null
-                  }
                 >
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {nonIssueTaskColumns.map((column) => (
@@ -1570,7 +1826,8 @@ export default function TaskPanel({
                         adding={addingSubtask}
                         error={subtaskError}
                         canEdit={canEditPanel}
-                        onOpenTask={(subtask) => onOpenSubtask?.(subtask)}
+                        showClientFields={effectiveShowClientFields}
+                        onOpenTask={(subtask) => requestOpenTask(subtask)}
                         onToggleComplete={(subtask) =>
                           void runSubtaskAction(subtask, () =>
                             onToggleSubtaskComplete!(subtask)
@@ -1584,44 +1841,31 @@ export default function TaskPanel({
                         parentTask={parentTask}
                         subtasks={subtasks}
                         allTasks={allTasks}
-                        onOpenTask={(task) => onOpenSubtask?.(task)}
+                        onOpenTask={(task) => requestOpenTask(task)}
                       />
                     )}
-                    <TaskDependenciesSection
-                      activeTask={activeTask}
-                      allTasks={allTasks}
-                      dependencies={dependencies}
-                      canEdit={canEditPanel}
-                      onAddDependency={
-                        onAddDependency
-                          ? (predId) => onAddDependency(predId, activeTask._uuid)
-                          : undefined
-                      }
-                      onRemoveDependency={onRemoveDependency}
-                      onOpenTask={(t) => onOpenSubtask?.(t)}
-                    />
+                    <div data-native-undo="true">
+                      <TaskDependenciesSection
+                        activeTask={activeTask}
+                        allTasks={allTasks}
+                        dependencies={dependencies}
+                        canEdit={canEditPanel}
+                        onAddDependency={
+                          onAddDependency
+                            ? (predId) => onAddDependency(predId, activeTask._uuid)
+                            : undefined
+                        }
+                        onRemoveDependency={onRemoveDependency}
+                        onOpenTask={(t) => requestOpenTask(t)}
+                      />
+                    </div>
                   </TaskPanelSection>
                 ) : null}
 
                 {/* Notes & Risk */}
                 {panelSections.notes.length > 0 ||
                 panelSections.other.length > 0 ? (
-                  <TaskPanelSection
-                    title="Notes & Risk Assessment"
-                    action={
-                      isInternal && isProjectShared ? (
-                        <button
-                          type="button"
-                          onClick={toggleClientFields}
-                          className="text-[11px] font-medium text-accent hover:underline"
-                        >
-                          {showClientFields
-                            ? "Hide client notes"
-                            : "Show client notes"}
-                        </button>
-                      ) : null
-                    }
-                  >
+                  <TaskPanelSection title="Notes & Risk Assessment">
                     {[...panelSections.notes, ...panelSections.other].map(
                       (column) => (
                         <TaskPanelField
@@ -1660,25 +1904,27 @@ export default function TaskPanel({
                 ) : null}
 
                 {/* Acknowledgement */}
-                {!isNew && taskId && isProjectShared ? (
+                {!isNew && taskId && isProjectShared && effectiveShowClientFields ? (
                   <TaskPanelSection
                     title={isInternal ? "Acknowledgement" : "Your Response"}
                   >
-                    <TaskAcknowledgeSection
-                      task={activeTask!}
-                      mode={mode}
-                      projectId={projectId}
-                      onAcknowledged={(updated) => {
-                        setActiveTask(updated);
-                        onUpdated?.(updated);
-                      }}
-                    />
+                    <div data-native-undo="true">
+                      <TaskAcknowledgeSection
+                        task={activeTask!}
+                        mode={mode}
+                        projectId={projectId}
+                        onAcknowledged={(updated) => {
+                          setActiveTask(updated);
+                          onUpdated?.(updated);
+                        }}
+                      />
+                    </div>
                   </TaskPanelSection>
                 ) : null}
               </div>
             ) : activeTab === "comments" ? (
-              <div className="space-y-6">
-                {isProjectShared ? (
+              <div data-native-undo="true" className="space-y-6">
+                {isProjectShared && effectiveShowClientFields ? (
                   <TaskCommentSection
                     title="Client Discussion"
                     type="client"
@@ -1695,12 +1941,31 @@ export default function TaskPanel({
                       onCommentsChanged?.();
                     }}
                   />
+                ) : isInternal && isProjectShared ? (
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                    <span>
+                      Client discussion is hidden in SB Internal only view
+                      {clientComments.length > 0
+                        ? ` (${clientComments.length} comment${clientComments.length === 1 ? "" : "s"})`
+                        : ""}
+                      .
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowClientFieldsValue(true)}
+                      className="shrink-0 font-semibold text-accent hover:underline"
+                    >
+                      Show all fields
+                    </button>
+                  </div>
                 ) : null}
 
                 {isInternal ? (
                   <div
                     className={
-                      isProjectShared ? "border-t border-border/60 pt-5" : undefined
+                      isProjectShared && effectiveShowClientFields
+                        ? "border-t border-border/60 pt-5"
+                        : undefined
                     }
                   >
                     <TaskCommentSection
@@ -1741,7 +2006,7 @@ export default function TaskPanel({
           <footer className="shrink-0 border-t border-border bg-slate-50/70 px-5 py-2.5">
             {saving ? (
               <p className="text-xs font-medium text-accent-dark">
-                {isNew ? "Creating…" : "Saving changes…"}
+                {isNew ? "Creating task…" : "Saving changes…"}
               </p>
             ) : error ? (
               <p className="text-xs text-red-600">{error}</p>
@@ -1749,22 +2014,26 @@ export default function TaskPanel({
               <p className="text-xs font-medium text-emerald-700">{areaNotice}</p>
             ) : isNew && !draft.title.trim() ? (
               <p className="text-xs text-muted">
-                Enter a task title above to create the task.
+                Enter a task title above, then click Save.
               </p>
             ) : (
-              <div className="flex items-center justify-between text-[11px] text-muted">
-                <span>
-                  {!panelDraftEquals(draft, lastSavedRef.current)
-                    ? "Unsaved changes — auto-saving…"
-                    : "✓ All changes saved automatically"}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
+                <span className={isDirty ? "font-medium text-amber-700" : undefined}>
+                  {isDirty
+                    ? "Unsaved changes — click Save (Ctrl+S)"
+                    : "✓ All changes saved"}
                 </span>
-                {isInternal ? (
-                  <span>
-                    Shortcuts: <kbd className="font-mono">M</kbd> move ·{" "}
-                    <kbd className="font-mono">S</kbd> subtask ·{" "}
-                    <kbd className="font-mono">Esc</kbd> close
-                  </span>
-                ) : null}
+                <span>
+                  <kbd className="font-mono">Ctrl+S</kbd> save ·{" "}
+                  <kbd className="font-mono">Ctrl+Z</kbd> undo
+                  {isInternal && !isNew ? (
+                    <>
+                      {" "}· <kbd className="font-mono">M</kbd> move ·{" "}
+                      <kbd className="font-mono">S</kbd> subtask
+                    </>
+                  ) : null}{" "}
+                  · <kbd className="font-mono">Esc</kbd> close
+                </span>
               </div>
             )}
           </footer>

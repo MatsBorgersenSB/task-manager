@@ -12,6 +12,7 @@ type TaskSubtasksSectionProps = {
   adding?: boolean;
   error?: string | null;
   canEdit?: boolean;
+  showClientFields?: boolean;
   onOpenTask: (task: Task) => void;
   onToggleComplete: (task: Task) => void;
   onAddSubtask: () => void;
@@ -30,6 +31,7 @@ export default function TaskSubtasksSection({
   adding = false,
   error = null,
   canEdit = true,
+  showClientFields = true,
   onOpenTask,
   onToggleComplete,
   onAddSubtask,
@@ -44,7 +46,9 @@ export default function TaskSubtasksSection({
             const completed = isSubtaskComplete(subtask);
             const busy = busyId === subtask._uuid;
             const title = (subtask.Issue ?? "").trim() || "Untitled";
-            const responsible = (subtask.Responsible ?? "").trim() || "—";
+            const ownerLabel = showClientFields
+              ? (subtask.Responsible ?? "").trim() || "—"
+              : (subtask["SB Owner"] ?? "").trim() || "—";
 
             return (
               <li key={subtask._uuid}>
@@ -80,7 +84,7 @@ export default function TaskSubtasksSection({
                         : title}
                     </p>
                     <p className="mt-0.5 text-xs text-muted">
-                      {responsible} · Due {formatSubtaskDueDate(subtask)}
+                      {ownerLabel} · Due {formatSubtaskDueDate(subtask)}
                     </p>
                   </button>
                 </div>

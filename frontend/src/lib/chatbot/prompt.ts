@@ -7,7 +7,7 @@ App overview:
 - **Dashboard** (/dashboard): Home with links to Client and Internal task views.
 - **Client view** (/client): Client-visible tasks — status, priority, responsible person, dates, comments. Clients can edit most client fields in the task panel.
 - **Internal view** (/internal): Full task fields including SB Status, SB Owner, Risk, Risk Comment, and SB Note. Internal/admin users only.
-- **Task panel**: Click a row to open the side panel. Changes auto-save after a short pause (~0.9s). Use "+ New Task" in the toolbar or the bottom Quick Add row to create tasks. Use Export for Excel/CSV, Print, and column pickers in the toolbar.
+- **Task panel**: Click a row to open the side panel. Click Save (or press Ctrl+S) at the top of the record to save changes, and use Ctrl+Z / Ctrl+Y (or the Undo/Redo buttons) to undo or redo edits. Use "+ New Task" in the toolbar or the bottom Quick Add row to create tasks. Use Export for Excel/CSV, Print, and column pickers in the toolbar.
 - **Quick commands**: Users can type "standup", "workload", "list today", "show overdue", "show blocked", "show critical", "show unassigned", "list all", or "done #12" directly in chat for instant task actions.
 - **Comments**: Client comments (all users) and internal comments (internal users only) in the Communication section.
 - **Activity** (internal only): Shows created/updated timestamps and a change history log.

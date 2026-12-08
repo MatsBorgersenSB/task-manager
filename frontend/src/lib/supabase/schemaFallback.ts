@@ -94,17 +94,40 @@ export function stripRecordKeys<T extends Record<string, unknown>>(
   return next;
 }
 
+let selectFallbackCache = new WeakMap<readonly string[], number>();
+const missingSchemaFeatures = new Set<string>();
+
+export function clearSelectFallbackCache(): void {
+  selectFallbackCache = new WeakMap<readonly string[], number>();
+}
+
+export function isSchemaFeatureMarkedMissing(featureKey: string): boolean {
+  return missingSchemaFeatures.has(featureKey);
+}
+
+export function markSchemaFeatureMissing(featureKey: string): void {
+  missingSchemaFeatures.add(featureKey);
+}
+
+export function clearMissingSchemaCache(): void {
+  missingSchemaFeatures.clear();
+}
+
 /** Try select strings in order until one succeeds or a non-column error occurs. */
 export async function selectWithColumnFallback(
   columnSets: readonly string[],
   run: (columns: string) => PromiseLike<SelectQueryResult>
 ): Promise<{ data: unknown; columnsUsed: string }> {
   let lastError: SupabaseErrorLike = null;
+  const startIndex = selectFallbackCache.get(columnSets) ?? 0;
 
-  for (let index = 0; index < columnSets.length; index++) {
+  for (let index = startIndex; index < columnSets.length; index++) {
     const columns = columnSets[index];
     const result = await run(columns);
     if (!result.error) {
+      if (index > 0) {
+        selectFallbackCache.set(columnSets, index);
+      }
       return { data: result.data, columnsUsed: columns };
     }
 

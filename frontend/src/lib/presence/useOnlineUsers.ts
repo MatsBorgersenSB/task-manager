@@ -42,6 +42,7 @@ export function useOnlineUsers(): OnlineUser[] {
     const supabase = createClient();
     let channel: RealtimeChannel | null = null;
     let cancelled = false;
+    let subscribed = false;
 
     async function setup() {
       const {
@@ -63,6 +64,7 @@ export function useOnlineUsers(): OnlineUser[] {
 
       channel.subscribe(async (status) => {
         if (status !== "SUBSCRIBED" || !channel || cancelled) return;
+        subscribed = true;
         await channel.track({ id: user.id, name });
       });
     }
@@ -72,7 +74,9 @@ export function useOnlineUsers(): OnlineUser[] {
     return () => {
       cancelled = true;
       if (channel) {
-        void channel.untrack();
+        if (subscribed) {
+          void channel.untrack();
+        }
         void supabase.removeChannel(channel);
       }
     };

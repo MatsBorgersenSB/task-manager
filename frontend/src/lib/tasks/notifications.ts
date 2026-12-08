@@ -3,6 +3,8 @@ import {
   extractMissingColumnName,
   isMissingColumnError,
   isMissingTableError,
+  isSchemaFeatureMarkedMissing,
+  markSchemaFeatureMissing,
 } from "@/lib/supabase/schemaFallback";
 import { supabaseErrorMessage } from "@/lib/tasks/db-mapper";
 import {
@@ -134,6 +136,8 @@ async function enrichNotifications(
   });
 }
 
+const NOTIFICATION_ATTRIBUTION_FEATURE = "user_notifications.attribution";
+
 const NOTIFICATION_SELECT =
   "id, user_id, project_id, task_id, title, body, read_at, created_at, actor_user_id, event_type";
 
@@ -145,6 +149,15 @@ async function fetchNotificationRows(
   userId: string,
   limit: number
 ) {
+  if (isSchemaFeatureMarkedMissing(NOTIFICATION_ATTRIBUTION_FEATURE)) {
+    return supabase
+      .from("user_notifications")
+      .select(NOTIFICATION_LEGACY_SELECT)
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
+  }
+
   const full = await supabase
     .from("user_notifications")
     .select(NOTIFICATION_SELECT)
@@ -163,6 +176,7 @@ async function fetchNotificationRows(
     (full.error.message ?? "").toLowerCase().includes("actor_user_id") ||
     (full.error.message ?? "").toLowerCase().includes("event_type")
   ) {
+    markSchemaFeatureMissing(NOTIFICATION_ATTRIBUTION_FEATURE);
     return supabase
       .from("user_notifications")
       .select(NOTIFICATION_LEGACY_SELECT)
@@ -263,6 +277,10 @@ async function hasRecentNotification(input: {
   const hours = input.withinHours ?? 24;
   const cutoff = new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
 
+  const useEventType =
+    Boolean(input.eventType) &&
+    !isSchemaFeatureMarkedMissing(NOTIFICATION_ATTRIBUTION_FEATURE);
+
   let query = supabase
     .from("user_notifications")
     .select("id")
@@ -270,7 +288,7 @@ async function hasRecentNotification(input: {
     .gte("created_at", cutoff)
     .limit(1);
 
-  if (input.eventType) {
+  if (useEventType && input.eventType) {
     query = query.eq("event_type", input.eventType);
   } else {
     query = query.eq("title", input.title);
@@ -280,7 +298,23 @@ async function hasRecentNotification(input: {
     query = query.eq("task_id", input.taskId);
   }
 
-  const { data, error } = await query;
+  let { data, error } = await query;
+
+  if (error && useEventType && isMissingColumnError(error, "event_type")) {
+    markSchemaFeatureMissing(NOTIFICATION_ATTRIBUTION_FEATURE);
+    let fallbackQuery = supabase
+      .from("user_notifications")
+      .select("id")
+      .eq("user_id", input.userId)
+      .eq("title", input.title)
+      .gte("created_at", cutoff)
+      .limit(1);
+    if (input.taskId) {
+      fallbackQuery = fallbackQuery.eq("task_id", input.taskId);
+    }
+    ({ data, error } = await fallbackQuery);
+  }
+
   if (error && isNotificationsMissingError(error)) {
     return true;
   }
@@ -312,16 +346,19 @@ async function insertNotificationRow(input: {
     body: input.body ?? null,
   };
 
-  if (input.actorUserId) {
-    payload.actor_user_id = input.actorUserId;
-  }
-  if (input.eventType) {
-    payload.event_type = input.eventType;
+  if (!isSchemaFeatureMarkedMissing(NOTIFICATION_ATTRIBUTION_FEATURE)) {
+    if (input.actorUserId) {
+      payload.actor_user_id = input.actorUserId;
+    }
+    if (input.eventType) {
+      payload.event_type = input.eventType;
+    }
   }
 
   let { error } = await supabase.from("user_notifications").insert(payload);
 
   if (error && extractMissingColumnName(error)) {
+    markSchemaFeatureMissing(NOTIFICATION_ATTRIBUTION_FEATURE);
     delete payload.actor_user_id;
     delete payload.event_type;
     ({ error } = await supabase.from("user_notifications").insert(payload));

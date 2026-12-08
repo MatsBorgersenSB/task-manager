@@ -2,7 +2,11 @@ import { createClient } from "@/lib/supabase/client";
 import {
   extractMissingColumnName,
   isMissingTableError,
+  isSchemaFeatureMarkedMissing,
+  markSchemaFeatureMissing,
 } from "@/lib/supabase/schemaFallback";
+
+const PROJECT_ACTIVITY_ATTRIBUTION_FEATURE = "project_activity.attribution";
 import { supabaseErrorMessage } from "@/lib/tasks/db-mapper";
 import type { TaskViewMode } from "@/lib/tasks/types";
 import {
@@ -141,7 +145,11 @@ export async function fetchProjectActivity(
     return request;
   }
 
-  let selectColumns = PROJECT_ACTIVITY_BASE_SELECT;
+  let selectColumns = isSchemaFeatureMarkedMissing(
+    PROJECT_ACTIVITY_ATTRIBUTION_FEATURE
+  )
+    ? PROJECT_ACTIVITY_LEGACY_SELECT
+    : PROJECT_ACTIVITY_BASE_SELECT;
   let withTaskResult = await queryRowsWithTask(selectColumns);
   let rows: ProjectActivityRow[];
 
@@ -150,6 +158,7 @@ export async function fetchProjectActivity(
     extractMissingColumnName(withTaskResult.error) &&
     selectColumns === PROJECT_ACTIVITY_BASE_SELECT
   ) {
+    markSchemaFeatureMissing(PROJECT_ACTIVITY_ATTRIBUTION_FEATURE);
     selectColumns = PROJECT_ACTIVITY_LEGACY_SELECT;
     withTaskResult = await queryRowsWithTask(selectColumns);
   }

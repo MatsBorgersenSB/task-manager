@@ -19,4 +19,7 @@ Thumbs.db
 # Local database safety backups
 backups/
 
+# Local Graphify knowledge graph artifacts
+graphify-out/
+
 

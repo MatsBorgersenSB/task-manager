@@ -1,5 +1,12 @@
 import { createClient } from "@/lib/supabase/client";
 import { userDisplayName } from "@/lib/access/format";
+import {
+  isMissingColumnError,
+  isSchemaFeatureMarkedMissing,
+  markSchemaFeatureMissing,
+} from "@/lib/supabase/schemaFallback";
+
+export const PROFILE_DISPLAY_NAME_FEATURE = "profiles.display_name";
 
 export type UserProfileRef = {
   id: string;
@@ -46,12 +53,35 @@ export async function loadUserProfiles(
   if (uniqueIds.length === 0) return byId;
 
   const supabase = createClient();
-  const { data: profiles } = await supabase
-    .from("profiles")
-    .select("id, email, display_name")
-    .in("id", uniqueIds);
+  let profiles: { id: string; email: string | null; display_name?: string | null }[] | null =
+    null;
 
-  for (const profile of profiles ?? []) {
+  if (!isSchemaFeatureMarkedMissing(PROFILE_DISPLAY_NAME_FEATURE)) {
+    const withName = await supabase
+      .from("profiles")
+      .select("id, email, display_name")
+      .in("id", uniqueIds);
+
+    if (!withName.error) {
+      profiles = (withName.data ?? []) as {
+        id: string;
+        email: string | null;
+        display_name?: string | null;
+      }[];
+    } else if (isMissingColumnError(withName.error, "display_name")) {
+      markSchemaFeatureMissing(PROFILE_DISPLAY_NAME_FEATURE);
+    }
+  }
+
+  if (profiles === null) {
+    const fallback = await supabase
+      .from("profiles")
+      .select("id, email")
+      .in("id", uniqueIds);
+    profiles = (fallback.data ?? []) as { id: string; email: string | null }[];
+  }
+
+  for (const profile of profiles) {
     if (!profile.id || !profile.email) continue;
     byId.set(profile.id, {
       id: profile.id,
@@ -75,11 +105,35 @@ export async function getCurrentActorProfile(): Promise<UserProfileRef | null> {
   } = await supabase.auth.getUser();
   if (!user) return null;
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("id, email, display_name")
-    .eq("id", user.id)
-    .maybeSingle();
+  let profile: { id: string; email: string | null; display_name?: string | null } | null =
+    null;
+
+  if (!isSchemaFeatureMarkedMissing(PROFILE_DISPLAY_NAME_FEATURE)) {
+    const withName = await supabase
+      .from("profiles")
+      .select("id, email, display_name")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    if (!withName.error) {
+      profile = (withName.data ?? null) as {
+        id: string;
+        email: string | null;
+        display_name?: string | null;
+      } | null;
+    } else if (isMissingColumnError(withName.error, "display_name")) {
+      markSchemaFeatureMissing(PROFILE_DISPLAY_NAME_FEATURE);
+    }
+  }
+
+  if (profile === null && isSchemaFeatureMarkedMissing(PROFILE_DISPLAY_NAME_FEATURE)) {
+    const fallback = await supabase
+      .from("profiles")
+      .select("id, email")
+      .eq("id", user.id)
+      .maybeSingle();
+    profile = (fallback.data ?? null) as { id: string; email: string | null } | null;
+  }
 
   if (!profile?.email) {
     return {

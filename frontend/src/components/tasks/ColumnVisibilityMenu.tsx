@@ -168,9 +168,9 @@ export default function ColumnVisibilityMenu({
                     className="mt-0.5 rounded border-border text-accent focus:ring-accent/20"
                   />
                   <span>
-                    <span className="font-medium">Client columns</span>
+                    <span className="font-medium">Client-facing columns</span>
                     <span className="mt-0.5 block text-[11px] text-muted">
-                      Client Status, Client Comment — for shared / client projects
+                      Client Status, Priority, Responsible, Client Comment — uncheck for SB Internal only
                     </span>
                   </span>
                 </label>
