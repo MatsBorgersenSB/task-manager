@@ -60,15 +60,30 @@ function makeTaskRow(overrides: Partial<TaskRow> & { id: string; task_number: nu
 }
 
 /** Minimal in-memory Supabase query mock for deterministic unit tests. */
-function createMockSupabase(tables: Record<string, Record<string, unknown>[]>, options?: { missingColumns?: string[] }) {
+function createMockSupabase(
+  tables: Record<string, Record<string, unknown>[]>,
+  options?: {
+    missingColumns?: string[];
+    authUsers?: Record<
+      string,
+      {
+        id: string;
+        email?: string | null;
+        banned_until?: string | null;
+        app_metadata?: Record<string, unknown>;
+      }
+    >;
+  }
+) {
   const missingCols = new Set(options?.missingColumns ?? []);
   const updates: Array<{ table: string; values: Record<string, unknown>; filters: Array<[string, unknown]> }> = [];
+  const selectQueries: Array<{ table: string; columns: string; filters: Array<[string, unknown]> }> = [];
 
   class MockQuery {
     private filters: Array<(row: Record<string, unknown>) => boolean> = [];
     private rawFilters: Array<[string, unknown]> = [];
     private selectedColumns = "*";
-    private orderBy: { col: string; ascending: boolean } | null = null;
+    private orderBys: Array<{ col: string; ascending: boolean }> = [];
     private limitCount: number | null = null;
     private singleMode: "none" | "single" | "maybeSingle" = "none";
     private updatePayload: Record<string, unknown> | null = null;
@@ -110,8 +125,16 @@ function createMockSupabase(tables: Record<string, Record<string, unknown>[]>, o
       return this;
     }
 
+    gt(col: string, val: string) {
+      this.filters.push((row) => {
+        const cell = row[col];
+        return typeof cell === "string" && cell > val;
+      });
+      return this;
+    }
+
     order(col: string, opts?: { ascending?: boolean }) {
-      this.orderBy = { col, ascending: opts?.ascending !== false };
+      this.orderBys.push({ col, ascending: opts?.ascending !== false });
       return this;
     }
 
@@ -140,6 +163,12 @@ function createMockSupabase(tables: Record<string, Record<string, unknown>[]>, o
         return { data: null, error: null };
       }
 
+      selectQueries.push({
+        table: this.table,
+        columns: this.selectedColumns,
+        filters: [...this.rawFilters],
+      });
+
       for (const col of missingCols) {
         if (this.selectedColumns.includes(col)) {
           return {
@@ -156,13 +185,14 @@ function createMockSupabase(tables: Record<string, Record<string, unknown>[]>, o
         this.filters.every((fn) => fn(row))
       );
 
-      if (this.orderBy) {
-        const { col, ascending } = this.orderBy;
+      if (this.orderBys.length > 0) {
         rows.sort((a, b) => {
-          const av = a[col] ?? "";
-          const bv = b[col] ?? "";
-          if (av < bv) return ascending ? -1 : 1;
-          if (av > bv) return ascending ? 1 : -1;
+          for (const { col, ascending } of this.orderBys) {
+            const av = a[col] ?? "";
+            const bv = b[col] ?? "";
+            if (av < bv) return ascending ? -1 : 1;
+            if (av > bv) return ascending ? 1 : -1;
+          }
           return 0;
         });
       }
@@ -196,7 +226,33 @@ function createMockSupabase(tables: Record<string, Record<string, unknown>[]>, o
     from(table: string) {
       return new MockQuery(table);
     },
+    auth: {
+      admin: {
+        getUserById: async (userId: string) => {
+          const override = options?.authUsers?.[userId];
+          if (override) {
+            return { data: { user: override }, error: null };
+          }
+          const profile = (tables.profiles ?? []).find((p) => p.id === userId);
+          if (!profile) {
+            return { data: { user: null }, error: { message: "User not found" } };
+          }
+          return {
+            data: {
+              user: {
+                id: userId,
+                email: (profile.email as string | null) ?? null,
+                banned_until: null,
+                app_metadata: {},
+              },
+            },
+            error: null,
+          };
+        },
+      },
+    },
     updates,
+    selectQueries,
   };
 }
 
@@ -472,6 +528,124 @@ test("listAccessibleProjects enforces mcp_enabled opt-in for claude_mcp and excl
   assert.equal(projects[0].sharing, "internal_only");
 });
 
+test("listAccessibleProjects excludes archived and completed projects even when mcp_enabled is true", async () => {
+  const principal: IntegrationPrincipal = {
+    tokenId: "tok-1",
+    userId: "u-1",
+    email: "walter@standard.bio",
+    role: "internal",
+    clientType: "claude_mcp",
+    scopes: ["read"],
+    allowedProjectIds: null,
+  };
+
+  const mock = createMockSupabase({
+    projects: [
+      {
+        id: "p-active",
+        name: "INT_SB_Workspace",
+        description: null,
+        is_shared: false,
+        project_status: "active",
+        mcp_enabled: true,
+        deleted_at: null,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "p-archived",
+        name: "Old Archived Plant",
+        description: null,
+        is_shared: false,
+        project_status: "archived",
+        mcp_enabled: true,
+        deleted_at: null,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "p-completed",
+        name: "Completed Commissioning",
+        description: null,
+        is_shared: false,
+        project_status: "completed",
+        mcp_enabled: true,
+        deleted_at: null,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "p-legacy-no-status",
+        name: "Pre-051 Project",
+        description: null,
+        is_shared: false,
+        mcp_enabled: true,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+  });
+
+  const projects = await listAccessibleProjects(mock as never, principal);
+  assert.deepEqual(
+    projects.map((p) => p.id),
+    ["p-active", "p-legacy-no-status"]
+  );
+});
+
+test("getTaskDetails falls back cleanly when comments.updated_at column is missing (pre-052 schema)", async () => {
+  const principal: IntegrationPrincipal = {
+    tokenId: "tok-1",
+    userId: "u-1",
+    email: "walter@standard.bio",
+    role: "internal",
+    clientType: "claude_mcp",
+    scopes: ["read"],
+    allowedProjectIds: null,
+  };
+
+  const mock = createMockSupabase(
+    {
+      projects: [
+        {
+          id: "proj-1",
+          name: "INT_SB_Workspace",
+          description: null,
+          is_shared: false,
+          project_status: "active",
+          mcp_enabled: true,
+          deleted_at: null,
+          created_at: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      tasks: [
+        makeTaskRow({
+          id: "t-1",
+          project_id: "proj-1",
+          task_number: 1,
+          title: "Valve inspection",
+        }),
+      ],
+      comments: [
+        {
+          id: "c-1",
+          task_id: "t-1",
+          user_id: "u-1",
+          type: "internal",
+          message: "Legacy schema comment",
+          created_at: "2026-11-30T08:30:00.000Z",
+          profiles: { email: "walter@standard.bio" },
+        },
+      ],
+    },
+    { missingColumns: ["display_name", "updated_at"] }
+  );
+
+  const detail = await getTaskDetails(mock as never, principal, { taskId: "t-1" });
+  const { clearSelectFallbackCache } = await import("../../supabase/schemaFallback");
+  clearSelectFallbackCache();
+  assert.equal(detail.task.id, "t-1");
+  assert.equal(detail.comments.length, 1);
+  assert.equal(detail.comments[0].message, "Legacy schema comment");
+  assert.equal(detail.comments[0].updated_at, null);
+});
+
 test("getTaskDetails and listProjectChanges enforce project access and return comments/links/cursors", async () => {
   const principal: IntegrationPrincipal = {
     tokenId: "tok-1",
@@ -645,4 +819,229 @@ test("handleMcpJsonRpcRequest exposes only the 4 read-only tools and dispatches 
     { supabase: mock as never, principal }
   );
   assert.ok((unknownTool.body as { error?: { code: number } }).error);
+});
+
+test("B1: authenticateIntegrationToken rejects banned users (banned_until or app_metadata.access_denied)", async () => {
+  const bannedUntilTok = generateIntegrationToken();
+  const metaDeniedTok = generateIntegrationToken();
+
+  const mock = createMockSupabase(
+    {
+      integration_tokens: [
+        {
+          id: "tok-banned-until",
+          user_id: "u-banned-1",
+          name: "Banned Staff 1",
+          client_type: "claude_mcp",
+          token_hash: bannedUntilTok.tokenHash,
+          scopes: ["read"],
+          allowed_project_ids: null,
+          expires_at: null,
+          revoked_at: null,
+        },
+        {
+          id: "tok-meta-denied",
+          user_id: "u-banned-2",
+          name: "Banned Staff 2",
+          client_type: "claude_mcp",
+          token_hash: metaDeniedTok.tokenHash,
+          scopes: ["read"],
+          allowed_project_ids: null,
+          expires_at: null,
+          revoked_at: null,
+        },
+      ],
+      profiles: [
+        { id: "u-banned-1", email: "ex1@standard.bio", role: "internal" },
+        { id: "u-banned-2", email: "ex2@standard.bio", role: "admin" },
+      ],
+    },
+    {
+      authUsers: {
+        "u-banned-1": {
+          id: "u-banned-1",
+          email: "ex1@standard.bio",
+          banned_until: "2126-01-01T00:00:00.000Z",
+          app_metadata: {},
+        },
+        "u-banned-2": {
+          id: "u-banned-2",
+          email: "ex2@standard.bio",
+          banned_until: null,
+          app_metadata: { access_denied: true },
+        },
+      },
+    }
+  );
+
+  const res1 = await authenticateIntegrationToken(mock as never, bannedUntilTok.rawToken, "read");
+  assert.equal(res1.ok, false);
+  if (!res1.ok) assert.equal(res1.status, 403);
+
+  const res2 = await authenticateIntegrationToken(mock as never, metaDeniedTok.rawToken, "read");
+  assert.equal(res2.ok, false);
+  if (!res2.ok) assert.equal(res2.status, 403);
+});
+
+test("B1: listAccessibleProjects enforces mcp_enabled=true across all client_types and fails closed if mcp_enabled column is missing", async () => {
+  const secondBrainPrincipal: IntegrationPrincipal = {
+    tokenId: "tok-sb",
+    userId: "u-1",
+    email: "walter@standard.bio",
+    role: "internal",
+    clientType: "second_brain",
+    scopes: ["read"],
+    allowedProjectIds: null,
+  };
+  const apiPrincipal: IntegrationPrincipal = {
+    ...secondBrainPrincipal,
+    tokenId: "tok-api",
+    clientType: "api",
+  };
+
+  const mock = createMockSupabase({
+    projects: [
+      {
+        id: "p-enabled",
+        name: "INT_SB_Workspace",
+        description: null,
+        is_shared: false,
+        project_status: "active",
+        mcp_enabled: true,
+        deleted_at: null,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "p-client-disabled",
+        name: "Client Project",
+        description: null,
+        is_shared: true,
+        project_status: "active",
+        mcp_enabled: false,
+        deleted_at: null,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "p-internal-disabled",
+        name: "Internal Unopted",
+        description: null,
+        is_shared: false,
+        project_status: "active",
+        mcp_enabled: false,
+        deleted_at: null,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+  });
+
+  const sbProjects = await listAccessibleProjects(mock as never, secondBrainPrincipal);
+  assert.deepEqual(sbProjects.map((p) => p.id), ["p-enabled"]);
+
+  const apiProjects = await listAccessibleProjects(mock as never, apiPrincipal);
+  assert.deepEqual(apiProjects.map((p) => p.id), ["p-enabled"]);
+
+  const missingColMock = createMockSupabase(
+    {
+      projects: [
+        {
+          id: "p-internal-no-col",
+          name: "Internal No Col",
+          description: null,
+          is_shared: false,
+          project_status: "active",
+          deleted_at: null,
+          created_at: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    },
+    { missingColumns: ["mcp_enabled"] }
+  );
+
+  const { clearSelectFallbackCache } = await import("../../supabase/schemaFallback");
+  clearSelectFallbackCache();
+  const missingColProjects = await listAccessibleProjects(
+    missingColMock as never,
+    { ...secondBrainPrincipal, clientType: "claude_mcp" }
+  );
+  clearSelectFallbackCache();
+  assert.deepEqual(missingColProjects, []);
+});
+
+test("M1: listProjectChanges paginates ascending without dropping older changes or re-emitting boundary rows", async () => {
+  const principal: IntegrationPrincipal = {
+    tokenId: "tok-1",
+    userId: "u-1",
+    email: "walter@standard.bio",
+    role: "internal",
+    clientType: "claude_mcp",
+    scopes: ["read"],
+    allowedProjectIds: null,
+  };
+
+  const mock = createMockSupabase({
+    projects: [
+      {
+        id: "proj-1",
+        name: "INT_SB_Workspace",
+        description: null,
+        is_shared: false,
+        project_status: "active",
+        mcp_enabled: true,
+        deleted_at: null,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+    tasks: [
+      makeTaskRow({ id: "t-1", project_id: "proj-1", task_number: 1, updated_at: "2026-11-30T09:00:00.000Z" }),
+      makeTaskRow({ id: "t-2", project_id: "proj-1", task_number: 2, updated_at: "2026-11-30T10:00:00.000Z" }),
+      makeTaskRow({ id: "t-3", project_id: "proj-1", task_number: 3, updated_at: "2026-11-30T11:00:00.000Z" }),
+    ],
+  });
+
+  const page1 = await listProjectChanges(mock as never, principal, {
+    since: "2026-11-30T08:00:00.000Z",
+    limit: 2,
+  });
+  assert.deepEqual(page1.changes.map((c) => c.id), ["t-1", "t-2"]);
+  assert.equal(page1.next_cursor, "2026-11-30T10:00:00.000Z");
+
+  const page2 = await listProjectChanges(mock as never, principal, {
+    since: page1.next_cursor!,
+    limit: 2,
+  });
+  assert.deepEqual(page2.changes.map((c) => c.id), ["t-3"]);
+  assert.equal(page2.next_cursor, "2026-11-30T11:00:00.000Z");
+});
+
+test("M1: listProjectTasks validates a single project by id without scanning all projects", async () => {
+  const principal: IntegrationPrincipal = {
+    tokenId: "tok-1",
+    userId: "u-1",
+    email: "walter@standard.bio",
+    role: "internal",
+    clientType: "claude_mcp",
+    scopes: ["read"],
+    allowedProjectIds: null,
+  };
+
+  const mock = createMockSupabase({
+    projects: [
+      {
+        id: "proj-1",
+        name: "INT_SB_Workspace",
+        description: null,
+        is_shared: false,
+        project_status: "active",
+        mcp_enabled: true,
+        deleted_at: null,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+    tasks: [makeTaskRow({ id: "t-1", project_id: "proj-1", task_number: 1 })],
+  });
+
+  await listProjectTasks(mock as never, principal, { projectId: "proj-1" });
+  const projectQueries = mock.selectQueries.filter((q) => q.table === "projects");
+  assert.equal(projectQueries.length, 1);
+  assert.deepEqual(projectQueries[0].filters, [["id", "proj-1"]]);
 });

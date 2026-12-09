@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { recordAdminAuditLog } from "@/lib/admin/audit";
 import {
   createServiceRoleClient,
   findConflictingAuthEmail,
@@ -256,7 +257,9 @@ export async function setUserAccessAction(
   if (!target.success) return target;
 
   const supabase = await createClient();
-  const result = await setUserAccessDenied(supabase, targetUserId, denied);
+  const result = await setUserAccessDenied(supabase, targetUserId, denied, {
+    actorUserId: gate.data.userId,
+  });
   if (!result.success) return result;
 
   revalidateAdminUsers();
@@ -281,6 +284,17 @@ export async function deleteUserAction(
     const admin = createServiceRoleClient();
     const result = await deleteAuthUserById(admin, targetUserId);
     if (!result.success) return result;
+
+    await recordAdminAuditLog(admin, {
+      action: "user_deleted",
+      actorUserId: gate.data.userId,
+      targetUserId,
+      metadata: {
+        target_email: target.data.email,
+        target_role: target.data.role,
+        source: "admin_action",
+      },
+    });
 
     revalidateAdminUsers();
     return { success: true, data: null };

@@ -2,7 +2,8 @@
 
 **Status:** Phase 1 (Read-Only)  
 **Endpoint:** `https://task-manager-theta-heppa-42.vercel.app/api/mcp` *(update if a custom domain is configured on Vercel)*  
-**Protocol:** MCP Streamable HTTP (`POST`, JSON-RPC 2.0)
+**Protocol:** MCP Streamable HTTP (`POST`, JSON-RPC 2.0)  
+**Implementation:** `frontend/src/app/api/mcp/route.ts`, `frontend/src/lib/integrations/` (`auth.ts`, `mcpServer.ts`, `readService.ts`, `serializer.ts`), `supabase/migrations/063_integration_tokens_and_mcp.sql`
 
 ---
 
@@ -12,21 +13,29 @@ Phase 1 gives Claude **live, read-only access** to Task Manager directly — no 
 
 | Tool | What it returns |
 |---|---|
-| `list_projects` | Active opted-in projects with immutable `id`, `name`, `status`, and `sharing` (`internal_only` or `shared_with_client`). |
-| `list_tasks` | Project tasks with immutable UUID `id`, exact Task Manager `display_number` (`1, 2, 5, 7…` even when completed tasks are excluded), `sequence`, `priority` (normalized to `Low`/`Medium`/`High`/`Critical`), dates (`YYYY-MM-DD`), `visibility_scope`, `is_client_visible`, `sb_owners`, `links`, and nested `subtasks`. |
+| `list_projects` | Active (`project_status = 'active'`, non-deleted) opted-in projects with immutable `id`, `name`, `status`, and `sharing` (`internal_only` or `shared_with_client`). |
+| `list_tasks` | Project tasks with immutable UUID `id`, exact Task Manager `display_number` (`1, 2, 5, 7…` even when completed main tasks are excluded), `sequence`, `priority` (normalized to `Low`/`Medium`/`High`/`Critical`), dates (`YYYY-MM-DD`), `visibility_scope`, `is_client_visible`, `sb_owners`, `links`, and nested `subtasks` (subtasks of open main tasks retain both open and completed children with `is_completed` so parent progress remains visible). |
 | `get_task` | One task by UUID with all fields, nested subtasks, links, and comments. |
 | `list_changes` | Tasks updated since a given ISO-8601 timestamp (`since`) with `next_cursor`. |
 
 **Built-in safety rules in Phase 1:**
 - **Read-only:** No create, update, or delete tools are exposed yet.
 - **Internal accounts only:** External client accounts are strictly blocked.
-- **Per-project opt-in (`mcp_enabled`):** Only `INT_SB_Workspace` is enabled initially. Client-shared projects (such as `Carbon Emergente`) stay disabled until governance/commercial AI plan sign-off is completed.
+- **Per-project opt-in (`mcp_enabled`):** Migration `063` defaults `projects.mcp_enabled` to `false` on every project. Enable `INT_SB_Workspace` explicitly in Step 1 below; client-shared projects (such as `Carbon Emergente`) stay disabled until governance/commercial AI plan sign-off is completed.
 
 ---
 
-## 2. Step 1 (For Admin / Mats) — Create Walter's Personal Token
+## 2. Step 1 (For Admin / Mats) — Enable `INT_SB_Workspace` & Create Walter's Personal Token
 
-Run from `frontend/` on a developer machine:
+1. **Apply migration `063_integration_tokens_and_mcp.sql` and explicitly opt in `INT_SB_Workspace`** in the Supabase SQL Editor (migration `063` leaves this statement commented out so no project is exposed automatically):
+
+```sql
+update public.projects
+set mcp_enabled = true
+where name = 'INT_SB_Workspace';
+```
+
+2. **Create Walter's token** from `frontend/` on a developer machine (`scripts/create-integration-token.ts`):
 
 ```powershell
 cd C:\Users\aar20\Task_manager\frontend
@@ -109,7 +118,7 @@ Run these prompts one by one in a new Claude chat and tick off each item:
 - [ ] Dates are formatted as `YYYY-MM-DD`.
 - [ ] Priorities use fixed values (`Low`, `Medium`, `High`, `Critical` — no `"Med"` inconsistency).
 - [ ] `visibility_scope` and `is_client_visible` are clearly shown.
-- [ ] Subtasks appear nested with WBS numbers (`1.1`, `1.2`, …).
+- [ ] Subtasks appear nested with WBS numbers (`1.1`, `1.2`, …) and their `is_completed` status (subtasks under open main tasks remain included so parent progress is visible).
 
 ### Test 3 — Single Task Detail (Links & Comments)
 **Prompt:**

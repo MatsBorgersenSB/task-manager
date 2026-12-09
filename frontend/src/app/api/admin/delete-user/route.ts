@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { recordAdminAuditLog } from "@/lib/admin/audit";
 import {
   createServiceRoleClient,
   deleteAuthUserByEmail,
@@ -57,6 +58,16 @@ export async function POST(request: Request) {
     if (!result.success) {
       return NextResponse.json({ error: result.error }, { status: 404 });
     }
+
+    await recordAdminAuditLog(admin, {
+      action: "user_deleted",
+      actorUserId: ctx.user.id,
+      targetUserId: result.userId,
+      metadata: {
+        target_email: result.email,
+        source: "api_admin_delete_user",
+      },
+    });
 
     return NextResponse.json({
       success: true,

@@ -1,4 +1,5 @@
 import type { SupabaseClient, User } from "@supabase/supabase-js";
+import { recordAdminAuditLog } from "@/lib/admin/audit";
 import { createServiceRoleClient } from "@/lib/admin/delete-auth-user";
 
 type RpcError = { message?: string; code?: string } | null;
@@ -52,7 +53,8 @@ export async function readDeniedUserIds(
 export async function setUserAccessDenied(
   session: SupabaseClient,
   userId: string,
-  denied: boolean
+  denied: boolean,
+  options?: { actorUserId?: string }
 ): Promise<{ success: true } | { success: false; error: string }> {
   const rpc = await session.rpc("admin_set_user_access", {
     target_user_id: userId,
@@ -75,7 +77,7 @@ export async function setUserAccessDenied(
 
   try {
     const admin = createServiceRoleClient();
-    return await setAuthUserDenied(admin, userId, denied);
+    return await setAuthUserDenied(admin, userId, denied, options);
   } catch (err) {
     const message = err instanceof Error ? err.message : "";
     if (message.includes("SUPABASE_SERVICE_ROLE_KEY")) {
@@ -118,7 +120,8 @@ export async function listDeniedUserIds(): Promise<string[]> {
 export async function setAuthUserDenied(
   admin: SupabaseClient,
   userId: string,
-  denied: boolean
+  denied: boolean,
+  options?: { actorUserId?: string }
 ): Promise<{ success: true } | { success: false; error: string }> {
   const existing = await admin.auth.admin.getUserById(userId);
   if (existing.error || !existing.data.user) {
@@ -149,6 +152,32 @@ export async function setAuthUserDenied(
       success: false,
       error: "Access status did not change. Refresh and try again.",
     };
+  }
+
+  // Revoke any active integration_tokens immediately when blocking user access.
+  if (denied && typeof (admin as unknown as { from?: unknown }).from === "function") {
+    try {
+      await admin
+        .from("integration_tokens")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("user_id", userId)
+        .is("revoked_at", null);
+    } catch {
+      /* pre-063 environments without integration_tokens must still complete the ban */
+    }
+  }
+
+  if (options?.actorUserId) {
+    await recordAdminAuditLog(admin, {
+      action: denied ? "user_access_denied" : "user_access_restored",
+      actorUserId: options.actorUserId,
+      targetUserId: userId,
+      metadata: {
+        denied,
+        target_email: data.user.email ?? existing.data.user.email ?? null,
+        source: "auth_admin_fallback",
+      },
+    });
   }
 
   return { success: true };

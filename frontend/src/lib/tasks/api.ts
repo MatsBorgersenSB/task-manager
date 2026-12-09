@@ -1,4 +1,11 @@
 import { createClient } from "@/lib/supabase/client";
+import {
+  CLIENT_TASKS_RELATION,
+  clientAcknowledgeTaskRpc,
+  clientCreateTaskRpc,
+  clientUpdateTaskRpc,
+  isMissingClientBoundaryError,
+} from "@/lib/tasks/clientBoundary";
 import { fieldLabel } from "@/lib/tasks/labels";
 import {
   getTaskActorEmailFallback,
@@ -118,21 +125,40 @@ export async function fetchTasks(
   const columnSets =
     mode === "client" ? CLIENT_TASK_SELECT_COLUMN_SETS : TASK_SELECT_COLUMN_SETS;
 
-  const { data } = await selectWithColumnFallback(columnSets, (columns) => {
-    let query = supabase
-      .from("tasks")
-      .select(columns)
-      .order("task_number", { ascending: true });
-    if (projectId) {
-      query = query.eq("project_id", projectId);
+  const queryRelation = async (relation: "client_tasks" | "tasks") =>
+    selectWithColumnFallback(columnSets, (columns) => {
+      let query = supabase
+        .from(relation)
+        .select(columns)
+        .order("task_number", { ascending: true });
+      if (projectId) {
+        query = query.eq("project_id", projectId);
+      }
+      return query;
+    });
+
+  let data: unknown;
+  if (mode === "client") {
+    try {
+      ({ data } = await queryRelation(CLIENT_TASKS_RELATION));
+    } catch (err) {
+      if (!isMissingClientBoundaryError(err as { message?: string; code?: string })) {
+        throw err;
+      }
+      ({ data } = await queryRelation("tasks"));
     }
-    return query;
-  });
+  } else {
+    ({ data } = await queryRelation("tasks"));
+  }
 
   let rows = (data ?? []) as TaskRow[];
 
   if (mode === "client") {
-    rows = rows.filter((row) => isClientVisibleTask(row.visibility_scope));
+    rows = rows.filter(
+      (row) =>
+        row.visibility_scope !== undefined &&
+        isClientVisibleTask(row.visibility_scope)
+    );
   }
 
   return rows.map((row) => {
@@ -268,16 +294,32 @@ export async function createTask(
     ...(await auditFields(supabase)),
   };
 
-  if (payload.parent_task_id) {
+  if (mode !== "client" && payload.parent_task_id) {
     row.parent_task_id = payload.parent_task_id;
   }
 
   let data: TaskRow;
   try {
-    ({ data } = await writeTaskRowWithSchemaFallback(
-      (nextRow) => insertTaskRow(supabase, nextRow),
-      row
-    ));
+    if (mode === "client") {
+      const rpcRes = await clientCreateTaskRpc(
+        supabase,
+        payload.project_id,
+        row as Record<string, unknown>
+      );
+      if (rpcRes.supported) {
+        data = rpcRes.data;
+      } else {
+        ({ data } = await writeTaskRowWithSchemaFallback(
+          (nextRow) => insertTaskRow(supabase, nextRow),
+          row
+        ));
+      }
+    } else {
+      ({ data } = await writeTaskRowWithSchemaFallback(
+        (nextRow) => insertTaskRow(supabase, nextRow),
+        row
+      ));
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (/tasks_task_number|duplicate key|unique constraint/i.test(message)) {
@@ -349,12 +391,28 @@ export async function updateTask(
   }
 
   let data: TaskRow;
-  let strippedKeys: string[];
+  let strippedKeys: string[] = [];
   try {
-    ({ data, strippedKeys } = await writeTaskRowWithSchemaFallback(
-      (nextRow) => updateTaskRow(supabase, taskUuid, nextRow),
-      row
-    ));
+    if (mode === "client") {
+      const rpcRes = await clientUpdateTaskRpc(
+        supabase,
+        taskUuid,
+        row as Record<string, unknown>
+      );
+      if (rpcRes.supported) {
+        data = rpcRes.data;
+      } else {
+        ({ data, strippedKeys } = await writeTaskRowWithSchemaFallback(
+          (nextRow) => updateTaskRow(supabase, taskUuid, nextRow),
+          row
+        ));
+      }
+    } else {
+      ({ data, strippedKeys } = await writeTaskRowWithSchemaFallback(
+        (nextRow) => updateTaskRow(supabase, taskUuid, nextRow),
+        row
+      ));
+    }
   } catch (err) {
     if (requestedParentChange) {
       const message = err instanceof Error ? err.message : String(err);
@@ -418,12 +476,41 @@ export async function updateTasksBulk(
   }
 
   let data: TaskRow[];
-  let strippedKeys: string[];
+  let strippedKeys: string[] = [];
   try {
-    ({ data, strippedKeys } = await writeTaskRowWithSchemaFallback(
-      (nextRow) => updateTaskRowsBulk(supabase, taskIds, nextRow),
-      row
-    ));
+    if (mode === "client") {
+      const firstRes = await clientUpdateTaskRpc(
+        supabase,
+        taskIds[0],
+        row as Record<string, unknown>
+      );
+      if (firstRes.supported) {
+        const rest = await Promise.all(
+          taskIds.slice(1).map(async (id) => {
+            const res = await clientUpdateTaskRpc(
+              supabase,
+              id,
+              row as Record<string, unknown>
+            );
+            if (!res.supported) {
+              throw new Error("Client update boundary changed unexpectedly.");
+            }
+            return res.data;
+          })
+        );
+        data = [firstRes.data, ...rest];
+      } else {
+        ({ data, strippedKeys } = await writeTaskRowWithSchemaFallback(
+          (nextRow) => updateTaskRowsBulk(supabase, taskIds, nextRow),
+          row
+        ));
+      }
+    } else {
+      ({ data, strippedKeys } = await writeTaskRowWithSchemaFallback(
+        (nextRow) => updateTaskRowsBulk(supabase, taskIds, nextRow),
+        row
+      ));
+    }
   } catch (err) {
     if (requestedParentChange) {
       const message = err instanceof Error ? err.message : String(err);
@@ -712,20 +799,43 @@ export async function acknowledgeTask(
   }
 
   const now = new Date().toISOString();
-  const { data } = await writeTaskRowWithSchemaFallback<TaskRow>(
-    (nextRow) =>
-      supabase
-        .from("tasks")
-        .update(nextRow)
-        .eq("id", taskUuid)
-        .select("*")
-        .single(),
-    {
-      acknowledged_by: user.id,
-      acknowledged_at: now,
-      ...(await auditFields(supabase)),
+  let data: TaskRow;
+  if (mode === "client") {
+    const rpcRes = await clientAcknowledgeTaskRpc(supabase, taskUuid);
+    if (rpcRes.supported) {
+      data = rpcRes.data;
+    } else {
+      ({ data } = await writeTaskRowWithSchemaFallback<TaskRow>(
+        (nextRow) =>
+          supabase
+            .from("tasks")
+            .update(nextRow)
+            .eq("id", taskUuid)
+            .select("*")
+            .single(),
+        {
+          acknowledged_by: user.id,
+          acknowledged_at: now,
+          ...(await auditFields(supabase)),
+        }
+      ));
     }
-  );
+  } else {
+    ({ data } = await writeTaskRowWithSchemaFallback<TaskRow>(
+      (nextRow) =>
+        supabase
+          .from("tasks")
+          .update(nextRow)
+          .eq("id", taskUuid)
+          .select("*")
+          .single(),
+      {
+        acknowledged_by: user.id,
+        acknowledged_at: now,
+        ...(await auditFields(supabase)),
+      }
+    ));
+  }
 
   const task = rowToTask(data, mode);
 

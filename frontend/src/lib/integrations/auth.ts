@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isUserAccessDenied } from "@/lib/admin/user-access";
 import { isInternal, type UserRole } from "@/lib/roles";
 
 export type IntegrationScope = "read" | "write";
@@ -151,6 +152,45 @@ export async function authenticateIntegrationToken(
     };
   }
 
+  // Verify the owning auth user is not banned/access-denied (fail closed).
+  const authAdmin = (
+    supabaseAdmin as unknown as {
+      auth?: {
+        admin?: {
+          getUserById?: (userId: string) => Promise<{
+            data?: { user?: { banned_until?: string | null; app_metadata?: Record<string, unknown> } | null };
+            error?: { message?: string } | null;
+          }>;
+        };
+      };
+    }
+  ).auth?.admin;
+
+  if (!authAdmin?.getUserById) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Unable to verify user access status for integration token.",
+    };
+  }
+
+  const authUserResult = await authAdmin.getUserById(tokenRow.user_id);
+  const authUser = authUserResult.data?.user;
+  if (
+    authUserResult.error ||
+    !authUser ||
+    isUserAccessDenied({
+      banned_until: authUser.banned_until ?? undefined,
+      app_metadata: authUser.app_metadata ?? {},
+    })
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Associated user account is disabled or unavailable.",
+    };
+  }
+
   const scopes = (tokenRow.scopes ?? []).filter(
     (s): s is IntegrationScope => s === "read" || s === "write"
   );
@@ -163,13 +203,15 @@ export async function authenticateIntegrationToken(
     };
   }
 
-  // Best-effort last_used_at update (never block request on audit timestamp failure)
-  void Promise.resolve(
-    supabaseAdmin
+  // Best-effort awaited last_used_at update (awaited so serverless does not drop on flush)
+  try {
+    await supabaseAdmin
       .from("integration_tokens")
       .update({ last_used_at: new Date().toISOString() })
-      .eq("id", tokenRow.id)
-  ).catch(() => {});
+      .eq("id", tokenRow.id);
+  } catch {
+    /* audit timestamp failure must not block authorized read */
+  }
 
   return {
     ok: true,

@@ -103,7 +103,7 @@ export const CLIENT_TASK_SELECT_WITHOUT_BOARD =
   "id, task_number, project_id, title, description, status, assigned_to, responsible, created_by, created_at, updated_by, updated_at, date_due, intervention_date, intervention_hours, date_completed, area_name, area_code, visibility_scope, parent_task_id, is_milestone, is_critical, links, acknowledged_by, acknowledged_at";
 
 export const CLIENT_TASK_SELECT_BASE =
-  "id, task_number, project_id, title, description, status, assigned_to, responsible, created_by, created_at, updated_by, updated_at, date_due, date_completed, area_name, area_code";
+  "id, task_number, project_id, title, description, status, assigned_to, responsible, created_by, created_at, updated_by, updated_at, date_due, date_completed, area_name, area_code, visibility_scope";
 
 export const CLIENT_TASK_SELECT_COLUMN_SETS = [
   CLIENT_TASK_SELECT_FULL,
@@ -198,6 +198,7 @@ export function rowToTask(row: TaskRow, mode: TaskViewMode): Task {
       delete task[key as keyof Task];
     }
     delete task.visibility_scope;
+    delete task.template_notes;
   }
 
   return task;
@@ -227,23 +228,27 @@ export function payloadToRow(
     row.links = payload.links as TaskLink[];
   }
 
-  if (payload.intervention_hours !== undefined && payload.intervention_hours !== null) {
+  if (
+    (mode !== "client" || CLIENT_WRITABLE_FIELDS.has("Intervention Duration")) &&
+    payload.intervention_hours !== undefined &&
+    payload.intervention_hours !== null
+  ) {
     row.intervention_hours = payload.intervention_hours;
   }
 
-  if ("parent_task_id" in payload) {
+  if (mode !== "client" && "parent_task_id" in payload) {
     row.parent_task_id = payload.parent_task_id ?? null;
   }
 
-  if ("project_id" in payload && payload.project_id) {
+  if (mode !== "client" && "project_id" in payload && payload.project_id) {
     row.project_id = payload.project_id;
   }
 
-  if ("bucket_id" in payload) {
+  if (mode !== "client" && "bucket_id" in payload) {
     row.bucket_id = payload.bucket_id ?? null;
   }
 
-  if ("board_label_ids" in payload) {
+  if (mode !== "client" && "board_label_ids" in payload) {
     row.board_label_ids = Array.isArray(payload.board_label_ids)
       ? payload.board_label_ids
       : [];

@@ -620,6 +620,210 @@ test("filterCompactTaskHeaders filters blocked, critical, milestones, and unassi
   );
 });
 
+test("compactTaskSelectColumnSets omits SB-internal columns in client mode", async () => {
+  const {
+    compactTaskSelectColumnSets,
+    COMPACT_TASK_SELECT_COLUMN_SETS,
+  } = await import("../compactColumns");
+
+  assert.equal(
+    compactTaskSelectColumnSets("internal"),
+    COMPACT_TASK_SELECT_COLUMN_SETS
+  );
+
+  const clientSets = compactTaskSelectColumnSets("client");
+  assert.ok(clientSets.length >= 2);
+  for (const cols of clientSets) {
+    assert.equal(/\bpriority\b/.test(cols), false, `client set must omit priority: ${cols}`);
+    assert.equal(cols.includes("sb_status"), false, `client set must omit sb_status: ${cols}`);
+    assert.equal(cols.includes("sb_priority"), false, `client set must omit sb_priority: ${cols}`);
+    assert.equal(cols.includes("sb_owner"), false, `client set must omit sb_owner: ${cols}`);
+  }
+  assert.equal(clientSets[0].includes("visibility_scope"), true);
+});
+
+test("filterClientVisibleCompactRows enforces isClientVisibleTask in client mode even after schema fallback", async () => {
+  const { filterClientVisibleCompactRows } = await import("../compactColumns");
+
+  const rows = [
+    { id: "t1", title: "Client visible", visibility_scope: "internal_client" },
+    { id: "t2", title: "SB internal only", visibility_scope: "internal" },
+    { id: "t3", title: "Legacy null scope", visibility_scope: null },
+  ];
+
+  const clientRows = filterClientVisibleCompactRows(rows, "client");
+  assert.deepEqual(
+    clientRows.map((r) => r.id),
+    ["t1", "t3"]
+  );
+
+  const internalRows = filterClientVisibleCompactRows(rows, "internal");
+  assert.deepEqual(
+    internalRows.map((r) => r.id),
+    ["t1", "t2", "t3"]
+  );
+});
+
+test("B5: every client compact column set keeps visibility_scope and filterClientVisibleCompactRows fails closed on undefined scope", async () => {
+  const {
+    compactTaskSelectColumnSets,
+    filterClientVisibleCompactRows,
+  } = await import("../compactColumns");
+
+  const clientSets = compactTaskSelectColumnSets("client");
+  for (const cols of clientSets) {
+    assert.equal(
+      cols.includes("visibility_scope"),
+      true,
+      `Every client compact select set must include visibility_scope: ${cols}`
+    );
+  }
+
+  const mixed = [
+    { id: "t-ok", visibility_scope: "internal_client" },
+    { id: "t-missing-col" },
+    { id: "t-undef", visibility_scope: undefined },
+    { id: "t-null", visibility_scope: null },
+  ];
+
+  const clientFiltered = filterClientVisibleCompactRows(mixed, "client");
+  assert.deepEqual(
+    clientFiltered.map((r) => r.id),
+    ["t-ok", "t-null"]
+  );
+});
+
+test("B5: completeChatTask requires projectId, executes a single UPDATE, and scopes client mode to internal_client", async () => {
+  const { completeChatTask } = await import("../completeChatTask");
+
+  let updateCount = 0;
+  const eqCalls: Array<[string, unknown]> = [];
+
+  const mockSupabase = {
+    from: (table: string) => {
+      assert.equal(table, "tasks");
+      return {
+        update: () => {
+          updateCount += 1;
+          const chain = {
+            eq: (col: string, val: unknown) => {
+              eqCalls.push([col, val]);
+              return chain;
+            },
+            select: () => chain,
+            limit: () => chain,
+            maybeSingle: async () => ({
+              data: {
+                id: "uuid-42",
+                task_number: 42,
+                title: "Valve check",
+                status: "Complete",
+                visibility_scope: "internal_client",
+              },
+              error: null,
+            }),
+          };
+          return chain;
+        },
+      };
+    },
+  };
+
+  // Without projectId, MUST refuse to mutate across all projects
+  const refused = await completeChatTask({
+    supabase: mockSupabase as never,
+    taskId: 42,
+    projectId: null,
+    mode: "client",
+    today: "2026-12-09",
+    actorEmail: "client@example.com",
+  });
+  assert.equal(refused, null);
+  assert.equal(updateCount, 0);
+
+  // With projectId, executes exactly one UPDATE scoped to project_id + visibility_scope
+  const completed = await completeChatTask({
+    supabase: mockSupabase as never,
+    taskId: 42,
+    projectId: "proj-1",
+    mode: "client",
+    today: "2026-12-09",
+    actorEmail: "client@example.com",
+  });
+  assert.equal(updateCount, 1);
+  assert.ok(completed);
+  assert.equal(completed?.id, 42);
+  assert.deepEqual(eqCalls, [
+    ["task_number", 42],
+    ["project_id", "proj-1"],
+    ["visibility_scope", "internal_client"],
+  ]);
+});
+
+test("B3 DB boundary: completeChatTask in client mode uses client_tasks lookup + client_update_task RPC when migration 066 is present", async () => {
+  const { completeChatTask } = await import("../completeChatTask");
+
+  const queriedTables: string[] = [];
+  const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
+  let directTaskUpdates = 0;
+
+  const mockSupabase = {
+    from: (table: string) => {
+      queriedTables.push(table);
+      return {
+        select: () => {
+          const chain = {
+            eq: () => chain,
+            limit: () => chain,
+            maybeSingle: async () => ({
+              data: { id: "uuid-42" },
+              error: null,
+            }),
+          };
+          return chain;
+        },
+        update: () => {
+          directTaskUpdates += 1;
+          throw new Error("Should not directly UPDATE public.tasks when client_update_task RPC is available");
+        },
+      };
+    },
+    rpc: async (fn: string, params: Record<string, unknown>) => {
+      rpcCalls.push({ fn, params });
+      return {
+        data: {
+          id: "uuid-42",
+          task_number: 42,
+          title: "Valve check",
+          status: "Complete",
+          visibility_scope: "internal_client",
+        },
+        error: null,
+      };
+    },
+  };
+
+  const completed = await completeChatTask({
+    supabase: mockSupabase as never,
+    taskId: 42,
+    projectId: "proj-1",
+    mode: "client",
+    today: "2026-12-09",
+    actorEmail: "client@example.com",
+  });
+
+  assert.equal(directTaskUpdates, 0);
+  assert.deepEqual(queriedTables, ["client_tasks"]);
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].fn, "client_update_task");
+  assert.deepEqual(rpcCalls[0].params, {
+    p_task_id: "uuid-42",
+    p_payload: { status: "Complete", date_completed: "2026-12-09" },
+  });
+  assert.equal(completed?.id, 42);
+  assert.equal(completed?.status, "Complete");
+});
+
 
 
 

@@ -49,7 +49,7 @@ function isProjectEligibleForPrincipal(
   hasMcpEnabledColumn: boolean
 ): boolean {
   if (row.deleted_at) return false;
-  if (row.project_status === "deleted") return false;
+  if (row.project_status && row.project_status !== "active") return false;
 
   if (
     principal.allowedProjectIds &&
@@ -58,15 +58,12 @@ function isProjectEligibleForPrincipal(
     return false;
   }
 
-  if (principal.clientType === "claude_mcp") {
-    if (hasMcpEnabledColumn) {
-      return row.mcp_enabled === true;
-    }
-    // Fail closed on client-shared projects if migration 063 column is missing
-    return !row.is_shared;
+  // Fail closed across all integration token client types: explicit mcp_enabled = true is required.
+  if (!hasMcpEnabledColumn) {
+    return false;
   }
 
-  return true;
+  return row.mcp_enabled === true;
 }
 
 export async function listAccessibleProjects(
@@ -97,14 +94,27 @@ async function assertAccessibleProject(
   principal: IntegrationPrincipal,
   projectId: string
 ): Promise<IntegrationProject> {
-  const projects = await listAccessibleProjects(supabase, principal);
-  const project = projects.find((p) => p.id === projectId);
-  if (!project) {
+  const { data, columnsUsed } = await selectWithColumnFallback(
+    PROJECT_SELECT_COLUMN_SETS,
+    (columns) =>
+      supabase
+        .from("projects")
+        .select(columns)
+        .eq("id", projectId)
+        .maybeSingle()
+  );
+
+  const hasMcpEnabledColumn = columnsUsed.includes("mcp_enabled");
+  const row = data as IntegrationProjectRow | null;
+  if (
+    !row ||
+    !isProjectEligibleForPrincipal(row, principal, hasMcpEnabledColumn)
+  ) {
     throw new Error(
       "Project not found or not accessible for this integration token."
     );
   }
-  return project;
+  return serializeProject(row);
 }
 
 async function fetchProjectTaskRows(
@@ -293,8 +303,9 @@ export async function listProjectChanges(
         .from("tasks")
         .select(columns)
         .in("project_id", targetProjectIds)
-        .gte("updated_at", sinceIso)
-        .order("updated_at", { ascending: false })
+        .gt("updated_at", sinceIso)
+        .order("updated_at", { ascending: true })
+        .order("id", { ascending: true })
         .limit(limit)
   );
 

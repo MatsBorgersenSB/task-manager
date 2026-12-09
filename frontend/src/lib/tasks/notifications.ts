@@ -102,10 +102,16 @@ async function enrichNotifications(
   }
 
   if (taskIds.length > 0) {
-    const { data: tasks } = await supabase
-      .from("tasks")
+    let { data: tasks, error: tasksError } = await supabase
+      .from("client_tasks")
       .select("id, task_number, title")
       .in("id", taskIds);
+    if (tasksError) {
+      ({ data: tasks } = await supabase
+        .from("tasks")
+        .select("id, task_number, title")
+        .in("id", taskIds));
+    }
     for (const task of tasks ?? []) {
       if (task.id) {
         taskMetaById.set(task.id, {

@@ -2,7 +2,7 @@
 
 **Purpose:** Handover constitution for AI agents and human developers working on this codebase.  
 **Product:** Standard Bio Task Manager (internal) + Project Portal (client).  
-**Last updated:** 2026-08-03
+**Last updated:** 2026-12-09
 
 Read this document before making non-trivial changes. Prefer matching existing patterns over inventing new ones.
 
@@ -38,13 +38,17 @@ Company email domain: `standard.bio` (`NEXT_PUBLIC_COMPANY_EMAIL_DOMAIN`).
 ```
 Task_manager/
   frontend/                 # Deployable Next.js 15 app (Vercel root)
-    src/app/                # Routes: client, internal, admin, share, today…
+    src/app/                # Pages: login, signup, reset-password, dashboard, today,
+                            #   client, internal/{archived,templates}, admin/{users,access,lifecycle},
+                            #   share/project/[id], auth/callback
+                            # APIs: /api/chat, /api/mcp, /api/access/session, /api/admin/delete-user
     src/components/         # UI (tasks, projects, admin, chat)
-    src/lib/                # Domain logic
-    src/middleware.ts       # Session + route gates
-  supabase/migrations/      # Numbered SQL (apply in Supabase SQL Editor)
-  scripts/                  # Service-role CLI tools (tsx via frontend npm scripts)
-  docs/                     # Migration matrix and ops notes
+    src/lib/                # Domain logic (tasks, projects, admin, chatbot, integrations, supabase, templates, ui)
+    src/middleware.ts       # Session refresh + unauthenticated redirect on protected routes
+  supabase/migrations/      # Numbered SQL 001–064 (apply in Supabase SQL Editor)
+  supabase/fixes/           # Consolidated production catch-up scripts
+  scripts/                  # Service-role TS CLI tools + CSV/SQL seed helpers
+  docs/                     # Migration matrix, MCP guide, and ops notes
 ```
 
 | Layer | Tech |
@@ -71,8 +75,8 @@ Assignment order (DB `ensure_user_profile`):
 
 | Gate | Where |
 |------|--------|
-| Middleware | `frontend/src/middleware.ts` — `/admin` needs `is_admin()`, `/internal` needs admin\|internal |
-| Server pages | `requireAdminAccess` / `requireInternalAccess` in `lib/profiles-server.ts` |
+| Middleware | `frontend/src/middleware.ts` — refreshes session cookies and redirects anonymous users to `/login` for protected prefixes (`/dashboard`, `/today`, `/admin`, `/internal`, `/client`, `/share`); does **not** perform role checks |
+| Server pages | `requireAdminAccess` / `requireInternalAccess` in `lib/profiles-server.ts`, plus inline `isInternal` checks in `/dashboard`, `/today`, `/internal/templates` |
 | Helpers | `isAdmin`, `isInternal` (admin counts as internal) |
 
 **Views:**
@@ -94,6 +98,7 @@ Assignment order (DB `ensure_user_profile`):
 | **Comments** | Types `client` \| `internal`. |
 | **Field mapping** | UI labels (Issue, SB Status, …) ↔ DB columns only through `lib/tasks/db-mapper.ts` and `labels.ts`. |
 | **Client-writable fields** | Strict subset; never overwrite SB fields from client mode (`CLIENT_WRITABLE_FIELDS`). |
+| **External integrations (MCP)** | `public.integration_tokens` (SHA-256 hashed `sbtm_...` bearer tokens, internal/admin only) + `projects.mcp_enabled` opt-in (default `false`, migration `063`). |
 
 ---
 
@@ -101,15 +106,18 @@ Assignment order (DB `ensure_user_profile`):
 
 ### Supabase clients
 
-- Browser: `lib/supabase/client.ts` (anon key)
+- Browser (SSR/cookie-aware): `lib/supabase/client.ts` (anon key). Avoid adding new imports of legacy browser singleton `lib/supabase.ts`.
 - Server Components / actions: `lib/supabase/server.ts`
-- Privileged Auth Admin (delete user, change email): `createServiceRoleClient()` in `lib/admin/delete-auth-user.ts`
+- Service-role (`createServiceRoleClient()` in `lib/admin/delete-auth-user.ts`, server/scripts only):
+  - Privileged Auth Admin (`delete-auth-user.ts`, `update-user-email.ts`, `user-access.ts`)
+  - Read-only MCP endpoint `app/api/mcp/route.ts` (uses `lib/integrations/auth.ts` + `readService.ts` to enforce token hash/expiry/revocation, internal-only role, active status, and `projects.mcp_enabled` opt-in because bearer tokens carry no Supabase user JWT)
+  - CLI scripts in `scripts/`
 
 ### Admin mutations
 
 - Use `"use server"` actions in `app/admin/actions.ts` with `assertAdmin()`.
-- Prefer security-definer RPCs (`admin_update_user_role`, `admin_create_invite`, `admin_update_user_email`).
-- Log sensitive admin actions via `write_audit_log`.
+- Prefer security-definer RPCs (`admin_update_user_role`, `admin_create_invite`, `admin_update_user_email`, `admin_set_user_access`).
+- Log sensitive admin actions via `write_audit_log` (inside security-definer RPCs, or via `recordAdminAuditLog` in `lib/admin/audit.ts` for service-role actions such as user deletion and auth-admin fallback; migration `064` adds audit logging to `admin_set_user_access`).
 
 ### Schema drift
 
@@ -155,8 +163,8 @@ Assignment order (DB `ensure_user_profile`):
 2. **DB deploy:** run new SQL in Supabase SQL Editor (not automatic with Vercel).
 3. **Env (Vercel + local):**  
    - Required public: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_COMPANY_EMAIL_DOMAIN`  
-   - Server: `SUPABASE_SERVICE_ROLE_KEY` (admin delete/email, scripts)  
-   - Optional: `ADMIN_DELETE_SECRET`, `OPENAI_API_KEY`, reset-password redirect URL  
+   - Server: `SUPABASE_SERVICE_ROLE_KEY` (admin delete/email/access, `/api/mcp`, CLI scripts), optional `SUPABASE_URL` fallback  
+   - Optional: `ADMIN_DELETE_SECRET`, `OPENAI_API_KEY`, `NEXT_PUBLIC_RESET_PASSWORD_REDIRECT`, `NEXT_PUBLIC_SITE_URL`  
 4. **Auth URLs:** Site URL + `/auth/callback` for production and localhost.
 5. **Prod project ref** (documented): `albelxghvdxwooskyzfe`.
 
@@ -167,6 +175,10 @@ Assignment order (DB `ensure_user_profile`):
 | `audit-user-email` | Find an email across auth + public tables |
 | `fix-user-email` | Correct email (dry-run / `--confirm`) |
 | `delete-user` / `reset-user-password` | Privileged auth ops |
+| `restore-shared-project` | Restore client-shared project membership (`scripts/restore-shared-project.ts`) |
+| `create-integration-token` | Provision hashed `sbtm_...` MCP/API token for internal/admin users (`scripts/create-integration-token.ts`) |
+
+*(Utility Python helpers `scripts/csv_to_sql_seed.py` and `scripts/sql_seed_to_csv.py` convert commissioning seed files.)*
 
 ---
 
@@ -190,8 +202,10 @@ Assignment order (DB `ensure_user_profile`):
 | Task CRUD / filters | `frontend/src/lib/tasks/` |
 | Task UI / panel | `frontend/src/components/tasks/` |
 | Roles / gates | `lib/roles.ts`, `middleware.ts`, `profiles-server.ts` |
-| Admin users / invites / email | `app/admin/`, `lib/admin/`, migration `053` |
-| Projects / sharing / lifecycle | `lib/projects/`, migrations `037`, `051` |
+| Admin users / invites / email / access | `app/admin/`, `lib/admin/`, migrations `053`, `059`, `064` |
+| Projects / sharing / lifecycle | `lib/projects/`, migrations `037`, `051`, `056` |
+| In-app assistant | `app/api/chat/route.ts`, `lib/chatbot/` |
+| External MCP / integrations | `app/api/mcp/route.ts`, `lib/integrations/`, migration `063`, `docs/MCP_PHASE1_WALTER_TEST_GUIDE.md` |
 | Schema lag / capabilities | `lib/supabase/schemaCapabilities.ts`, `docs/MIGRATION_DEPENDENCY_MATRIX.md` |
 | Product overview | `README.md`, `frontend/README.md` |
 

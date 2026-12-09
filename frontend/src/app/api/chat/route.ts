@@ -1,15 +1,22 @@
 import { NextResponse } from "next/server";
-import { COMPACT_TASK_SELECT_COLUMN_SETS } from "@/lib/chatbot/compactColumns";
+import {
+  compactTaskSelectColumnSets,
+  filterClientVisibleCompactRows,
+} from "@/lib/chatbot/compactColumns";
+import { completeChatTask } from "@/lib/chatbot/completeChatTask";
 import { getAIReply } from "@/lib/chatbot/reply";
 import { filterCompactTaskHeaders } from "@/lib/chatbot/router";
 import { getCurrentUserRoleServer } from "@/lib/profiles-server";
 import { isInternal } from "@/lib/roles";
 import {
-  isMissingColumnError,
   selectWithColumnFallback,
   type SelectQueryResult,
 } from "@/lib/supabase/schemaFallback";
 import { createClient } from "@/lib/supabase/server";
+import {
+  CLIENT_TASKS_RELATION,
+  isMissingClientBoundaryError,
+} from "@/lib/tasks/clientBoundary";
 import { todayIso } from "@/lib/tasks/taskDates";
 import { toCompactTaskHeader, type CompactTaskInput } from "@/types/task-compact";
 
@@ -47,102 +54,82 @@ export async function POST(request: Request) {
   const role = await getCurrentUserRoleServer();
   const mode = isInternal(role) ? "internal" : "client";
   const today = todayIso();
+  const columnSets = compactTaskSelectColumnSets(mode);
 
   const reply = await getAIReply(message, {
     today,
     mode,
-    completeTask: async (taskId) => {
-      try {
-        const { data } = await selectWithColumnFallback(
-          COMPACT_TASK_SELECT_COLUMN_SETS,
-          async (columns): Promise<SelectQueryResult> => {
-            let query = supabase
-              .from("tasks")
-              .update({
-                status: "Complete",
-                date_completed: today,
-                updated_at: new Date().toISOString(),
-                updated_by: user.email ?? null,
-              })
-              .eq("task_number", taskId);
-
-            if (projectId) {
-              query = query.eq("project_id", projectId);
-            }
-
-            if (mode === "client" && columns.includes("visibility_scope")) {
-              query = query.eq("visibility_scope", "internal_client");
-            }
-
-            const result = await (
-              query as unknown as {
-                select: (cols: string) => {
-                  limit: (n: number) => {
-                    maybeSingle: () => Promise<SelectQueryResult>;
-                  };
-                };
-              }
-            )
-              .select(columns)
-              .limit(1)
-              .maybeSingle();
-
-            return result;
-          }
-        );
-
-        if (!data || typeof data !== "object") return null;
-        return toCompactTaskHeader(data as CompactTaskInput, { mode });
-      } catch (err) {
-        if (!isMissingColumnError(err as { message?: string })) {
-          console.error("[/api/chat] completeTask failed:", err);
-        }
-        return null;
-      }
-    },
+    completeTask: async (taskId) =>
+      completeChatTask({
+        supabase,
+        taskId,
+        projectId,
+        mode,
+        today,
+        actorEmail: user.email ?? null,
+      }),
     listCompactTasks: async (filter) => {
       try {
-        const { data } = await selectWithColumnFallback(
-          COMPACT_TASK_SELECT_COLUMN_SETS,
-          async (columns): Promise<SelectQueryResult> => {
-            let query = (
-              supabase.from("tasks") as unknown as {
-                select: (cols: string) => typeof baseQuery;
+        const runListQuery = async (relation: "client_tasks" | "tasks") =>
+          selectWithColumnFallback(
+            columnSets,
+            async (columns): Promise<SelectQueryResult> => {
+              let query = (
+                supabase.from(relation) as unknown as {
+                  select: (cols: string) => typeof baseQuery;
+                }
+              ).select(columns);
+
+              const baseQuery = supabase
+                .from(relation)
+                .select("*")
+                .order("task_number", { ascending: true });
+              void baseQuery;
+
+              query = query.order("task_number", { ascending: true });
+
+              if (projectId) {
+                query = query.eq("project_id", projectId);
               }
-            ).select(columns);
 
-            const baseQuery = supabase
-              .from("tasks")
-              .select("*")
-              .order("task_number", { ascending: true });
-            void baseQuery;
+              if (mode === "client" && columns.includes("visibility_scope")) {
+                query = query.eq("visibility_scope", "internal_client");
+              }
 
-            query = query.order("task_number", { ascending: true });
+              if (filter === "today") {
+                query = query.eq("date_due", today).neq("status", "Complete");
+              } else if (filter === "overdue") {
+                query = query.lt("date_due", today).neq("status", "Complete");
+              } else if (filter !== "all") {
+                query = query.neq("status", "Complete");
+              }
 
-            if (projectId) {
-              query = query.eq("project_id", projectId);
+              const result = await (query as unknown as Promise<SelectQueryResult>);
+              return result;
             }
+          );
 
-            if (mode === "client" && columns.includes("visibility_scope")) {
-              query = query.eq("visibility_scope", "internal_client");
+        let data: unknown;
+        if (mode === "client") {
+          try {
+            ({ data } = await runListQuery(CLIENT_TASKS_RELATION));
+          } catch (err) {
+            if (!isMissingClientBoundaryError(err as { message?: string; code?: string })) {
+              throw err;
             }
-
-            if (filter === "today") {
-              query = query.eq("date_due", today).neq("status", "Complete");
-            } else if (filter === "overdue") {
-              query = query.lt("date_due", today).neq("status", "Complete");
-            } else if (filter !== "all") {
-              query = query.neq("status", "Complete");
-            }
-
-            const result = await (query as unknown as Promise<SelectQueryResult>);
-            return result;
+            ({ data } = await runListQuery("tasks"));
           }
-        );
+        } else {
+          ({ data } = await runListQuery("tasks"));
+        }
 
         if (!Array.isArray(data)) return [];
-        const headers = data.map((row) =>
-          toCompactTaskHeader(row as CompactTaskInput, { mode })
+        const visibleRows = filterClientVisibleCompactRows(
+          data as Array<CompactTaskInput & { visibility_scope?: string | null }>,
+          mode
+        );
+        const headers = visibleRows.map((row) =>
+          toCompactTaskHeader(row, { mode })
         );
         return filterCompactTaskHeaders(headers, filter, { today, mode });
       } catch (err) {
