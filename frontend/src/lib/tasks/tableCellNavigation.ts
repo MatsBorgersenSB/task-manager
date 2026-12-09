@@ -13,6 +13,11 @@ export const TABLE_INLINE_EDITABLE_COLUMN_IDS = new Set([
   "date_due",
 ]);
 
+/** Status dropdowns open on the first click so a mistaken value can be changed immediately. */
+export function editsOnSingleClick(columnId: string): boolean {
+  return columnId === "sb_status";
+}
+
 export function isTableCellEditable(
   columnId: string,
   canEditTasks: boolean

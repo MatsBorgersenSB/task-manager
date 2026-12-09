@@ -10,6 +10,7 @@ import {
 import type { TableColumnDef } from "@/lib/tasks/labels";
 import {
   addressesEqual,
+  editsOnSingleClick,
   isTableCellEditable,
   moveTableCellSelection,
   type TableCellAddress,
@@ -108,10 +109,17 @@ export function useTableCellNavigation({
   const handleCellClick = useCallback(
     (address: TableCellAddress, task: Task, event: React.MouseEvent) => {
       event.stopPropagation();
+      if (
+        editsOnSingleClick(address.columnId) &&
+        isTableCellEditable(address.columnId, canEditTasks)
+      ) {
+        startEditing(address);
+        return;
+      }
       selectCell(address, { scroll: false, focus: false });
       onOpenTask?.(task);
     },
-    [onOpenTask, selectCell]
+    [canEditTasks, onOpenTask, selectCell, startEditing]
   );
 
   const handleCellDoubleClick = useCallback(

@@ -4,6 +4,7 @@ import { RECENT_WINDOW_MINUTES } from "@/lib/tasks/recentTasks";
 import { isTaskComplete } from "@/lib/tasks/taskDates";
 
 export type SummaryFilterKey =
+  | "all"
   | "open"
   | "completed"
   | "overdue"
@@ -16,9 +17,10 @@ export type SummaryFilterKey =
   | "myTasks";
 
 export const SUMMARY_FILTER_TOOLTIPS: Record<SummaryFilterKey, string> = {
+  all: "Show all tasks and remove active filters",
   open: "Tasks not marked completed",
   completed: "Tasks marked complete",
-  overdue: "Tasks with due date before today",
+  overdue: "Open tasks with a due date before today",
   dueThisWeek: "Tasks due within the next 7 days",
   waiting: "Open tasks with client comments awaiting an internal response",
   recentUpdates: "Tasks updated within the last 60 minutes",
@@ -36,6 +38,7 @@ export const PROJECT_PROGRESS_TOOLTIP =
 
 /** Banner title when a summary card filter is active. */
 export const SUMMARY_FILTER_BANNER_LABELS: Record<SummaryFilterKey, string> = {
+  all: "All Tasks",
   open: "Open Tasks",
   completed: "Completed Tasks",
   overdue: "Overdue Tasks",
@@ -79,6 +82,11 @@ export function summaryFilterPatch(
   unacknowledgedOnly?: boolean;
 } {
   switch (key) {
+    case "all":
+      return {
+        filters: { status: CLIENT_STATUS_FILTER_ALL, due: "" },
+        showRecentOnly: false,
+      };
     case "open":
       return { filters: { status: "", due: "" }, showRecentOnly: false };
     case "completed":
@@ -123,6 +131,36 @@ export function summaryFilterPatch(
         myTasksOnly: true,
       };
   }
+}
+
+/** Returns true when the summary filter restricts tasks and should show the active filter banner. */
+export function shouldShowSummaryFilterBanner(
+  key: SummaryFilterKey | null
+): boolean {
+  return key !== null && key !== "all";
+}
+
+/** Resolves which KPI summary button should appear active based on current filter state. */
+export function resolveActiveSummaryFilter(input: {
+  summaryFilter: SummaryFilterKey | null;
+  status: string;
+  activeChipCount: number;
+  hasQuickFlag: boolean;
+}): SummaryFilterKey | null {
+  if (input.summaryFilter === "all") {
+    return input.activeChipCount === 0 && !input.hasQuickFlag ? "all" : null;
+  }
+  if (input.summaryFilter) {
+    return input.summaryFilter;
+  }
+  if (
+    input.status === CLIENT_STATUS_FILTER_ALL &&
+    input.activeChipCount === 0 &&
+    !input.hasQuickFlag
+  ) {
+    return "all";
+  }
+  return null;
 }
 
 export { RECENT_WINDOW_MINUTES };

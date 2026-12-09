@@ -9,7 +9,12 @@ import { matchesColumnMultiFilters } from "@/lib/tasks/columnFilterValues";
 import { parseSortFilter, sortTasks } from "@/lib/tasks/sortTasks";
 import { filterTasksByOwners } from "@/lib/tasks/sbOwners";
 import { formatSbOwners, parseSbOwners } from "@/lib/tasks/sbOwners";
-import { isDueWithinNextDays, taskDateValue, todayIso } from "@/lib/tasks/taskDates";
+import {
+  isDueWithinNextDays,
+  isTaskComplete,
+  taskDateValue,
+  todayIso,
+} from "@/lib/tasks/taskDates";
 import { normalizeVisibilityScope } from "@/lib/tasks/visibility";
 import { matchesQuickSearch } from "@/lib/tasks/activeFilterChips";
 
@@ -94,11 +99,11 @@ function matchesClientStatus(task: Task, filter: string): boolean {
   }
 
   if (filter === "Complete") {
-    return status === "Complete";
+    return isTaskComplete(task);
   }
 
   if (!filter) {
-    return status !== "Complete";
+    return !isTaskComplete(task);
   }
 
   return status === filter;

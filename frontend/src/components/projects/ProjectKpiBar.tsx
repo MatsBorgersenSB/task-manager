@@ -17,6 +17,14 @@ const KPI_ITEMS: {
   activeClass: string;
 }[] = [
   {
+    key: "all",
+    statKey: "total",
+    label: "All",
+    labelClass: "text-slate-700",
+    valueClass: "text-slate-900",
+    activeClass: "bg-slate-100/90",
+  },
+  {
     key: "open",
     statKey: "open",
     label: "Open",

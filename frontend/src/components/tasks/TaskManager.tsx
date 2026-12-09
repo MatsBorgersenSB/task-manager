@@ -61,6 +61,7 @@ import {
 } from "@/components/tasks/TaskManagerGuidance";
 import { useProjectManagement } from "@/hooks/useProjectManagement";
 import {
+  CLIENT_STATUS_FILTER_ALL,
   CLIENT_STATUS_OPTIONS,
   PRIORITY_FILTER_OPTIONS,
   SB_PRIORITY_OPTIONS,
@@ -200,9 +201,15 @@ import {
   filterTasksForUser,
 } from "@/lib/tasks/myTasks";
 import { scanDueDateNotifications } from "@/lib/tasks/notifications";
+import {
+  reopenFieldsForSbStatus,
+  sbStatusChangeRequiresPredecessorCheck,
+} from "@/lib/tasks/sbStatusReopen";
 import { notifyTaskFieldChange, notifyProjectFeedEvent } from "@/lib/tasks/taskNotifications";
 import {
   isUnacknowledgedClientTask,
+  resolveActiveSummaryFilter,
+  shouldShowSummaryFilterBanner,
   summaryFilterPatch,
   type SummaryFilterKey,
 } from "@/lib/tasks/summaryFilters";
@@ -1396,13 +1403,16 @@ export default function TaskManager({
 
   const handleBoardMove = useCallback(
     async (task: Task, groupBy: BoardGroupBy, bucketId: string) => {
-      const payload = boardMovePayload(groupBy, bucketId) as TaskPayload;
+      let payload = boardMovePayload(groupBy, bucketId) as TaskPayload;
       if (Object.keys(payload).length === 0) return;
+      if (typeof payload["SB Status"] === "string") {
+        payload = reopenFieldsForSbStatus(task, payload["SB Status"]);
+      }
 
       if (
         (payload.status && isStartedOrCompletedStatus(payload.status)) ||
-        (payload["SB Status"] &&
-          isStartedOrCompletedStatus(payload["SB Status"])) ||
+        (typeof payload["SB Status"] === "string" &&
+          sbStatusChangeRequiresPredecessorCheck(task, payload["SB Status"])) ||
         Boolean(payload["Date Completed"]?.trim())
       ) {
         const check = canStartTaskWithDependencies(
@@ -1575,8 +1585,9 @@ export default function TaskManager({
       }
 
       if (
-        ((fieldName === "status" || fieldName === "SB Status") &&
-          isStartedOrCompletedStatus(value)) ||
+        (fieldName === "status" && isStartedOrCompletedStatus(value)) ||
+        (fieldName === "SB Status" &&
+          sbStatusChangeRequiresPredecessorCheck(task, value)) ||
         (fieldName === "Date Completed" && Boolean(value.trim()))
       ) {
         const check = canStartTaskWithDependencies(
@@ -1606,9 +1617,12 @@ export default function TaskManager({
       updateVersionRef.current[taskId] = version;
       const currentVersion = version;
 
-      const payload = { [fieldName]: value } as TaskPayload;
+      const payload =
+        fieldName === "SB Status"
+          ? reopenFieldsForSbStatus(task, value)
+          : ({ [fieldName]: value } as TaskPayload);
       const previousTask = task;
-      const optimisticTask: Task = { ...task, [fieldName]: value };
+      const optimisticTask: Task = { ...task, ...payload };
 
       setAllTasks((prev) =>
         prev.map((row) => (row._uuid === taskId ? optimisticTask : row))
@@ -1732,11 +1746,44 @@ export default function TaskManager({
       if (tasksToUpdate.length === 0) return;
 
       const total = taskIds.length;
+      const fieldKey = String(fieldName);
+      const payloadFor = (task: Task): TaskPayload =>
+        fieldKey === "SB Status"
+          ? reopenFieldsForSbStatus(task, value)
+          : ({ [fieldName]: value } as TaskPayload);
+      const firstPayload = payloadFor(tasksToUpdate[0]);
+      const uniformPayload = tasksToUpdate.every(
+        (task) =>
+          JSON.stringify(payloadFor(task)) === JSON.stringify(firstPayload)
+      );
+
+      if (!uniformPayload) {
+        setBulkApplying(true);
+        setBulkProgressTotal(total);
+        setBulkProgressCompleted(0);
+        try {
+          const results = await Promise.allSettled(
+            tasksToUpdate.map((task) =>
+              handleInlineFieldUpdate(task, fieldName, value)
+            )
+          );
+          if (results.some((result) => result.status === "rejected")) {
+            setBulkActionError("Some selected tasks could not be updated.");
+          } else {
+            clearSelection();
+          }
+        } finally {
+          setBulkApplying(false);
+          setBulkProgressCompleted(0);
+          setBulkProgressTotal(0);
+        }
+        return;
+      }
+
       setBulkProgressTotal(total);
       setBulkProgressCompleted(0);
 
-      const payload = { [fieldName]: value } as TaskPayload;
-      const fieldKey = String(fieldName);
+      const payload = firstPayload;
       const bulkVersions = new Map<string, number>();
       const previousTasks = new Map(
         tasksToUpdate.map((task) => [task._uuid, task] as const)
@@ -1756,14 +1803,12 @@ export default function TaskManager({
 
       setAllTasks((prev) =>
         prev.map((row) =>
-          bulkVersions.has(row._uuid)
-            ? { ...row, [fieldName]: value }
-            : row
+          bulkVersions.has(row._uuid) ? { ...row, ...payload } : row
         )
       );
       setPanelTask((prev) => {
         if (prev == null || !bulkVersions.has(prev._uuid)) return prev;
-        return { ...prev, [fieldName]: value };
+        return { ...prev, ...payload };
       });
 
       const mergeChunkResults = (updated: Task[], chunkIds: string[]) => {
@@ -2922,6 +2967,10 @@ export default function TaskManager({
 
   const handleSummaryFilterClick = useCallback(
     (key: SummaryFilterKey) => {
+      if (key === "all") {
+        applySummaryFilter("all");
+        return;
+      }
       if (summaryFilter === key) {
         setSummaryFilter(null);
         setShowRecentOnly(false);
@@ -2939,14 +2988,19 @@ export default function TaskManager({
   );
 
   function clearFilters() {
+    const keepAllStatuses = filters.status === CLIENT_STATUS_FILTER_ALL;
     setShowRecentOnly(false);
     setClientActivityOnly(false);
     setAttentionOnly(false);
     setWaitingOnly(false);
     setMyTasksOnly(false);
     setUnacknowledgedOnly(false);
-    setSummaryFilter(null);
-    setFilters({ ...EMPTY_FILTERS, sbOwners: [] });
+    setSummaryFilter(keepAllStatuses ? "all" : null);
+    setFilters({
+      ...EMPTY_FILTERS,
+      sbOwners: [],
+      status: keepAllStatuses ? CLIENT_STATUS_FILTER_ALL : "",
+    });
   }
 
   const handleColumnMultiFilterChange = useCallback(
@@ -3090,12 +3144,31 @@ export default function TaskManager({
   }, [sequenceMode, filters, sequenceViewRestricted]);
 
   const handleSearchQueryChange = useCallback((query: string) => {
+    if (query.trim()) {
+      setSummaryFilter((prev) => (prev === "all" ? null : prev));
+    }
     setFilters((prev) => ({ ...prev, searchQuery: query }));
   }, []);
 
   const activeFilterChips = useMemo(
     () => buildActiveFilterChips(filters, mode),
     [filters, mode]
+  );
+
+  const activeKpiFilter = useMemo(
+    () =>
+      resolveActiveSummaryFilter({
+        summaryFilter,
+        status: filters.status,
+        activeChipCount: activeFilterChips.length,
+        hasQuickFlag: sequenceViewRestricted,
+      }),
+    [
+      summaryFilter,
+      filters.status,
+      activeFilterChips.length,
+      sequenceViewRestricted,
+    ]
   );
 
   const handleRemoveFilterChip = useCallback((chipKey: string) => {
@@ -3152,7 +3225,7 @@ export default function TaskManager({
                     stats={projectStats}
                     waitingCount={attentionStats?.unansweredComments ?? 0}
                     loading={loading}
-                    activeFilter={summaryFilter}
+                    activeFilter={activeKpiFilter}
                     onFilterClick={handleSummaryFilterClick}
                     showRowHighlightLegend={viewMode === "table"}
                   />
@@ -3382,7 +3455,9 @@ export default function TaskManager({
                 {projectChromeContent}
               </div>
             ) : null}
-            {summaryFilter && !focusMode ? (
+            {summaryFilter &&
+            shouldShowSummaryFilterBanner(summaryFilter) &&
+            !focusMode ? (
               <div className="task-workspace-summary-pin px-2 pb-1">
                 <SummaryFilterBanner
                   filterKey={summaryFilter}
@@ -3418,7 +3493,10 @@ export default function TaskManager({
           />
         ) : null}
 
-        {summaryFilter && !focusMode && !useTableViewportLayout ? (
+        {summaryFilter &&
+        shouldShowSummaryFilterBanner(summaryFilter) &&
+        !focusMode &&
+        !useTableViewportLayout ? (
           <div className="mb-2">
             <SummaryFilterBanner
               filterKey={summaryFilter}

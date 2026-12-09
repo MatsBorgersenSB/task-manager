@@ -14,9 +14,10 @@ export function todayIso(): string {
 }
 
 export function isTaskComplete(
-  task: Pick<Task, "status" | "Date Completed">
+  task: Pick<Task, "status" | "Date Completed" | "SB Status">
 ): boolean {
   if ((task.status ?? "").trim() === "Complete") return true;
+  if ((task["SB Status"] ?? "").trim().toLowerCase() === "finished") return true;
   return Boolean(task["Date Completed"]?.trim());
 }
 

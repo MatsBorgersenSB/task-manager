@@ -29,6 +29,10 @@ import {
   type ProjectBoardLabel,
 } from "@/lib/tasks/boardMeta";
 import { deleteTaskApi, setTaskNumberApi } from "@/lib/tasks/api";
+import {
+  reopenFieldsForSbStatus,
+  sbStatusChangeRequiresPredecessorCheck,
+} from "@/lib/tasks/sbStatusReopen";
 import { uiLayers } from "@/lib/ui/layers";
 import {
   formatAreaCodeChangeMessage,
@@ -908,8 +912,9 @@ export default function TaskPanel({
     (fieldName: string, value: string) => {
       if (activeTask && dependencies.length > 0) {
         const tryingToStartOrComplete =
-          ((fieldName === "status" || fieldName === "SB Status") &&
-            isStartedOrCompletedStatus(value)) ||
+          (fieldName === "status" && isStartedOrCompletedStatus(value)) ||
+          (fieldName === "SB Status" &&
+            sbStatusChangeRequiresPredecessorCheck(activeTask, value)) ||
           (fieldName === "Date Completed" && Boolean(value.trim()));
         if (tryingToStartOrComplete) {
           const check = canStartTaskWithDependencies(
@@ -929,7 +934,26 @@ export default function TaskPanel({
       setError(null);
       setJustSaved(false);
       setHistory((prev) => {
-        const nextDraft = setPanelDraftField(prev.present, fieldName, value);
+        let nextDraft = setPanelDraftField(prev.present, fieldName, value);
+        if (fieldName === "SB Status") {
+          const reopen = reopenFieldsForSbStatus(
+            {
+              status: prev.present.clientStatus,
+              "Date Completed": prev.present.dateCompleted,
+            },
+            value
+          );
+          if (reopen.status) {
+            nextDraft = setPanelDraftField(nextDraft, "status", reopen.status);
+          }
+          if ("Date Completed" in reopen) {
+            nextDraft = setPanelDraftField(
+              nextDraft,
+              "Date Completed",
+              reopen["Date Completed"] ?? ""
+            );
+          }
+        }
         if (TEXT_DRAFT_FIELDS.has(fieldName)) {
           const prevVal = getPanelDraftValue(prev.present, fieldName);
           const prevText = typeof prevVal === "string" ? prevVal : "";
