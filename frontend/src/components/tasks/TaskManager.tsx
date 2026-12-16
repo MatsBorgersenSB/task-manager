@@ -23,7 +23,6 @@ import CalendarView, {
   type CalendarDateMode,
 } from "@/components/tasks/CalendarView";
 import GanttView from "@/components/GanttView";
-import { collectTasksForGantt } from "@/lib/tasks/ganttTasks";
 import BoardView from "@/components/tasks/BoardView";
 import ChartsView from "@/components/tasks/ChartsView";
 import ClampedComment from "@/components/tasks/ClampedComment";
@@ -912,12 +911,6 @@ export default function TaskManager({
         filters.sort === "execution" ? compareExecutionOrder : undefined
       ),
     [filteredMainTasksForView, expandedParentIds, projectTasks, filters.sort]
-  );
-
-  /** Gantt ignores table expand/collapse so every main keeps its related subtasks. */
-  const ganttSourceTasks = useMemo(
-    () => collectTasksForGantt(filteredMainTasksForView, projectTasks),
-    [filteredMainTasksForView, projectTasks]
   );
 
   const tableDisplayRows = useMemo(
@@ -3728,7 +3721,8 @@ export default function TaskManager({
               </p>
             ) : (
               <GanttView
-                tasks={ganttSourceTasks}
+                tasks={filteredMainTasksForView}
+                allTasks={projectTasks}
                 dependencies={projectDependencies}
                 onSelectTask={openPanel}
                 onScheduleChange={

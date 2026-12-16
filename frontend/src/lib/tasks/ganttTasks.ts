@@ -251,19 +251,44 @@ export function collectTasksForGantt(
   return result;
 }
 
+/**
+ * @param tasks - Rows to show (often filtered mains, or a pre-collected tree).
+ * @param dependencies - Cross-task dependency edges.
+ * @param hierarchySource - Full project task list used to resolve subtasks under
+ *   each main. Defaults to `tasks`. Pass project tasks when `tasks` is mains-only.
+ */
 export function buildGanttTasks(
   tasks: Task[],
-  dependencies: TaskDependency[] = []
+  dependencies: TaskDependency[] = [],
+  hierarchySource: Task[] = tasks
 ): GanttTaskBuildResult {
   const taskById = new Map<string, Task>();
   if (tasks.length === 0) {
     return { ganttTasks: [], taskById };
   }
 
-  const taskIds = new Set(tasks.map((task) => task._uuid));
-  const mainWithSubtasksIds = new Set<string>();
+  const catalog = hierarchySource.length > 0 ? hierarchySource : tasks;
+  const sourceTasks = collectTasksForGantt(
+    tasks.filter((task) => !task.parent_task_id),
+    catalog
+  );
+  // Keep any orphan subtasks that were explicitly included in `tasks`.
   for (const task of tasks) {
-    if (!task.parent_task_id && getDescendantTasks(tasks, task._uuid).length > 0) {
+    if (
+      task.parent_task_id &&
+      !sourceTasks.some((row) => row._uuid === task._uuid)
+    ) {
+      sourceTasks.push(task);
+    }
+  }
+
+  const taskIds = new Set(sourceTasks.map((task) => task._uuid));
+  const mainWithSubtasksIds = new Set<string>();
+  for (const task of sourceTasks) {
+    if (
+      !task.parent_task_id &&
+      getDescendantTasks(catalog, task._uuid).length > 0
+    ) {
       mainWithSubtasksIds.add(task._uuid);
     }
   }
@@ -272,17 +297,17 @@ export function buildGanttTasks(
     mainWithSubtasksIds.has(taskUuid) ? `group-${taskUuid}` : taskUuid;
 
   const resolveGanttDependencies = (task: Task): string[] => {
-    const effective = getEffectivePredecessors(task, tasks, dependencies);
+    const effective = getEffectivePredecessors(task, catalog, dependencies);
     return effective
       .map((entry) => entry.predecessor._uuid)
       .filter((predUuid) => taskIds.has(predUuid))
       .map(resolveGanttBarId);
   };
 
-  const mainTasks = tasks
+  const mainTasks = sourceTasks
     .filter((task) => !task.parent_task_id)
     .sort(compareTasksForGantt);
-  const orphanSubtasks = tasks
+  const orphanSubtasks = sourceTasks
     .filter(
       (task) =>
         task.parent_task_id && !taskIds.has(task.parent_task_id)
@@ -294,12 +319,12 @@ export function buildGanttTasks(
   for (const main of mainTasks) {
     taskById.set(main._uuid, main);
     taskById.set(`group-${main._uuid}`, main);
-    const subtasks = getDescendantTasks(tasks, main._uuid);
+    const subtasks = getDescendantTasks(catalog, main._uuid);
 
     if (subtasks.length === 0) {
       const { row } = toGanttTaskRow(main, {
         namePrefix: areaPrefix(main),
-        nameSuffix: formatGanttDependencySuffix(main, tasks, dependencies),
+        nameSuffix: formatGanttDependencySuffix(main, catalog, dependencies),
         dependencies: resolveGanttDependencies(main),
       });
       ganttTasks.push(row);
@@ -324,7 +349,7 @@ export function buildGanttTasks(
 
     const mainIssue = (main.Issue ?? "").trim() || `Task #${main.id}`;
     const mainDeps = resolveGanttDependencies(main);
-    const mainSuffix = formatGanttDependencySuffix(main, tasks, dependencies);
+    const mainSuffix = formatGanttDependencySuffix(main, catalog, dependencies);
     ganttTasks.push({
       id: `group-${main._uuid}`,
       type: "project",
@@ -341,8 +366,8 @@ export function buildGanttTasks(
       const subDeps = resolveGanttDependencies(subtask);
       const { row } = toGanttTaskRow(subtask, {
         projectId: `group-${main._uuid}`,
-        namePrefix: ganttSubtaskNamePrefix(subtask, subtasks, tasks),
-        nameSuffix: formatGanttDependencySuffix(subtask, tasks, dependencies),
+        namePrefix: ganttSubtaskNamePrefix(subtask, subtasks, catalog),
+        nameSuffix: formatGanttDependencySuffix(subtask, catalog, dependencies),
         dependencies: subDeps,
       });
       ganttTasks.push(row);
@@ -353,7 +378,7 @@ export function buildGanttTasks(
     taskById.set(subtask._uuid, subtask);
     const { row } = toGanttTaskRow(subtask, {
       namePrefix: areaPrefix(subtask),
-      nameSuffix: formatGanttDependencySuffix(subtask, tasks, dependencies),
+      nameSuffix: formatGanttDependencySuffix(subtask, catalog, dependencies),
       dependencies: resolveGanttDependencies(subtask),
     });
     ganttTasks.push(row);

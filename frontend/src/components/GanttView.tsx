@@ -41,7 +41,13 @@ import type { TaskDependency } from "@/lib/templates/types";
 import "gantt-task-react/dist/index.css";
 
 type GanttViewProps = {
+  /** Filtered main tasks (or a pre-built tree). */
   tasks: Task[];
+  /**
+   * Full project task list used to nest related subtasks under each main.
+   * Required when `tasks` is mains-only (table expand state must not hide them).
+   */
+  allTasks?: Task[];
   dependencies?: TaskDependency[];
   onSelectTask?: (task: Task) => void;
   /** Persist Gantt From/To as From Date + To Date. */
@@ -562,6 +568,7 @@ function GanttTooltipContent({
 
 export default function GanttView({
   tasks,
+  allTasks,
   dependencies = [],
   onSelectTask,
   onScheduleChange,
@@ -571,6 +578,9 @@ export default function GanttView({
     readGanttTimelineScale()
   );
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(
+    () => new Set()
+  );
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollRatioRef = useRef<number | null>(null);
 
@@ -580,10 +590,41 @@ export default function GanttView({
     [timelineScale]
   );
 
-  const { ganttTasks, taskById } = useMemo(
-    () => buildGanttTasks(tasks, dependencies),
-    [tasks, dependencies]
+  const hierarchySource = allTasks && allTasks.length > 0 ? allTasks : tasks;
+
+  const { ganttTasks: builtGanttTasks, taskById } = useMemo(
+    () => buildGanttTasks(tasks, dependencies, hierarchySource),
+    [tasks, dependencies, hierarchySource]
   );
+
+  const ganttTasks = useMemo(
+    () =>
+      builtGanttTasks.map((row) =>
+        row.type === "project"
+          ? {
+              ...row,
+              hideChildren: collapsedProjectIds.has(row.id),
+            }
+          : row
+      ),
+    [builtGanttTasks, collapsedProjectIds]
+  );
+
+  const hierarchySummary = useMemo(() => {
+    const mains = ganttTasks.filter((row) => !row.project).length;
+    const subs = ganttTasks.filter((row) => Boolean(row.project)).length;
+    return { mains, subs };
+  }, [ganttTasks]);
+
+  const handleExpanderClick = useCallback((task: GanttTask) => {
+    if (task.type !== "project") return;
+    setCollapsedProjectIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(task.id)) next.delete(task.id);
+      else next.add(task.id);
+      return next;
+    });
+  }, []);
 
   const TooltipContent = useMemo<
     FC<{
@@ -610,8 +651,8 @@ export default function GanttView({
   }, [dependencies, taskById, tasks]);
 
   const ganttHeight = Math.min(
-    720,
-    Math.max(280, ganttTasks.length * 48 + 88)
+    900,
+    Math.max(320, ganttTasks.length * 48 + 88)
   );
 
   const handleScaleChange = useCallback((next: GanttTimelineScale) => {
@@ -746,22 +787,33 @@ export default function GanttView({
   return (
     <div className="task-gantt px-4 pb-6 pt-2 print:hidden">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3 gap-y-2">
-        <div
-          className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted"
-          aria-label="Gantt legend"
-        >
-          <span className="font-semibold text-primary/80">Legend</span>
-          {GANTT_LEGEND.map(({ icon, label }) => (
-            <span key={label} className="inline-flex items-center gap-1">
-              <span aria-hidden>{icon}</span>
-              {label}
-            </span>
-          ))}
-          {canEditSchedule ? (
-            <span className="text-primary/70">
-              Click From / To / Days or drag bars to edit schedule
-            </span>
-          ) : null}
+        <div className="flex min-w-0 flex-col gap-1">
+          <p className="text-xs font-medium text-primary/80">
+            {hierarchySummary.mains} main task
+            {hierarchySummary.mains === 1 ? "" : "s"}
+            {hierarchySummary.subs > 0
+              ? ` · ${hierarchySummary.subs} subtask${
+                  hierarchySummary.subs === 1 ? "" : "s"
+                }`
+              : " · no subtasks in this filter"}
+          </p>
+          <div
+            className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted"
+            aria-label="Gantt legend"
+          >
+            <span className="font-semibold text-primary/80">Legend</span>
+            {GANTT_LEGEND.map(({ icon, label }) => (
+              <span key={label} className="inline-flex items-center gap-1">
+                <span aria-hidden>{icon}</span>
+                {label}
+              </span>
+            ))}
+            {canEditSchedule ? (
+              <span className="text-primary/70">
+                Click From / To / Days or drag bars to edit schedule
+              </span>
+            ) : null}
+          </div>
         </div>
 
         <GanttTimelineScaleSelector
@@ -800,6 +852,7 @@ export default function GanttView({
             milestoneBackgroundColor={GANTT_MILESTONE_COLOR}
             milestoneBackgroundSelectedColor={GANTT_MILESTONE_SELECTED_COLOR}
             TooltipContent={TooltipContent}
+            onExpanderClick={handleExpanderClick}
             onClick={(ganttTask) => {
               const source = taskById.get(ganttTask.id);
               if (source) onSelectTask?.(source);

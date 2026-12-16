@@ -117,6 +117,27 @@ test("buildGanttTasks nests subtasks under each main task project group", () => 
   );
 });
 
+test("buildGanttTasks pulls related subtasks from hierarchySource when only mains are passed", () => {
+  const { ganttTasks } = buildGanttTasks(
+    [MAIN_CONTROL, MAIN_WETTING],
+    [],
+    ALL_PROJECT_TASKS
+  );
+
+  assert.ok(
+    ganttTasks.some((row) => row.id === "uuid-plc"),
+    "PLC subtask must appear even when only main tasks are in the tasks list"
+  );
+  assert.ok(
+    ganttTasks.some((row) => row.id === "uuid-sd-print"),
+    "Wetting spray subtasks must appear from hierarchySource"
+  );
+  assert.equal(
+    ganttTasks.filter((row) => row.type === "project").length,
+    2
+  );
+});
+
 test("formatGanttTableDate returns compact short date without weekday", () => {
   const aug28 = new Date(2026, 7, 28, 12, 0, 0);
   const formatted = formatGanttTableDate(aug28);
