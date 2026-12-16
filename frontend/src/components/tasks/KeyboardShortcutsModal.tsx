@@ -42,7 +42,7 @@ const SHORTCUTS: ShortcutItem[] = [
   },
   {
     keys: ["Ctrl", "Z"],
-    description: "Undo the last edit in the Task Panel or task table",
+    description: "Undo delete, move, hierarchy change, or the last table/panel edit",
   },
   {
     keys: ["Ctrl", "Y"],

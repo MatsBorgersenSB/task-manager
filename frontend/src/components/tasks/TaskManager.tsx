@@ -31,7 +31,7 @@ import TaskPanel from "@/components/tasks/TaskPanel";
 import ParentTaskPickerModal, {
   type ParentTaskPickerMode,
 } from "@/components/tasks/ParentTaskPickerModal";
-import HierarchyUndoToast from "@/components/tasks/HierarchyUndoToast";
+import ActionUndoToast from "@/components/tasks/ActionUndoToast";
 import TaskRowContextMenu, {
   type TaskRowContextMenuState,
 } from "@/components/tasks/TaskRowContextMenu";
@@ -178,6 +178,10 @@ import {
   undoMessagePromote,
   undoMessageReparent,
 } from "@/lib/tasks/hierarchyUndoMessages";
+import {
+  deleteUndoMessage,
+  deleteUndoTitle,
+} from "@/lib/tasks/actionUndo";
 import { resolveKeyboardCommand } from "@/lib/tasks/draftHistory";
 import {
   createInlineUndoStack,
@@ -236,7 +240,7 @@ import { useTableCellNavigation } from "@/hooks/useTableCellNavigation";
 import { useTaskTableColumnWidths } from "@/hooks/useTaskTableColumnWidths";
 import { columnWidthStorageKey } from "@/lib/tasks/columnWidthStorage";
 import { useFullscreen } from "@/hooks/useFullscreen";
-import { useHierarchyUndo } from "@/hooks/useHierarchyUndo";
+import { useActionUndo } from "@/hooks/useActionUndo";
 import { useTaskFocusMode, isEditableTarget } from "@/lib/tasks/taskFocusMode";
 import {
   persistGroupByArea,
@@ -494,8 +498,13 @@ export default function TaskManager({
     allTasksRef.current = allTasks;
     scheduleMirrorRef.current = null;
   }, [allTasks]);
-  const { action: undoAction, pushUndo, dismiss: dismissUndo } = useHierarchyUndo();
-  const [undoing, setUndoing] = useState(false);
+  const {
+    action: undoAction,
+    undoing,
+    pushUndo,
+    undo: performActionUndo,
+    dismiss: dismissUndo,
+  } = useActionUndo();
   const inlineUndoRef = useRef<InlineUndoStack>(createInlineUndoStack());
   useEffect(() => {
     inlineUndoRef.current = createInlineUndoStack();
@@ -1329,10 +1338,55 @@ export default function TaskManager({
     setPanelTask(created);
   }, []);
 
-  const handlePanelDeleted = useCallback((deleted: Task) => {
-    setAllTasks((prev) => prev.filter((task) => task._uuid !== deleted._uuid));
-    setPanelTask(undefined);
-  }, []);
+  const scheduleTasksDeleteUndo = useCallback(
+    (tasksToDelete: Task[]) => {
+      if (tasksToDelete.length === 0) return;
+      const snapshots = tasksToDelete.map((task) => ({ ...task }));
+      const deletedIds = new Set(snapshots.map((task) => task._uuid));
+
+      setAllTasks((prev) => prev.filter((task) => !deletedIds.has(task._uuid)));
+      setPanelTask((prev) =>
+        prev != null && deletedIds.has(prev._uuid) ? undefined : prev
+      );
+
+      const restoreSnapshots = () => {
+        setAllTasks((prev) => {
+          const existing = new Set(prev.map((task) => task._uuid));
+          const restored = snapshots.filter((task) => !existing.has(task._uuid));
+          return [...prev, ...restored].sort((a, b) => a.id - b.id);
+        });
+      };
+
+      pushUndo({
+        title: deleteUndoTitle(snapshots.length),
+        message: deleteUndoMessage(snapshots),
+        onUndo: restoreSnapshots,
+        onCommit: async () => {
+          try {
+            await deleteTasksApi(
+              mode,
+              snapshots.map((task) => task._uuid)
+            );
+          } catch (err) {
+            restoreSnapshots();
+            setBulkActionError(
+              err instanceof Error
+                ? err.message
+                : "Failed to delete tasks. They were restored."
+            );
+          }
+        },
+      });
+    },
+    [mode, pushUndo]
+  );
+
+  const handlePanelDeleted = useCallback(
+    (deleted: Task) => {
+      scheduleTasksDeleteUndo([deleted]);
+    },
+    [scheduleTasksDeleteUndo]
+  );
 
   const handlePanelNumberChanged = useCallback(
     async (updated: Task) => {
@@ -1429,6 +1483,13 @@ export default function TaskManager({
         }
       }
 
+      const previousPayload: TaskPayload = {};
+      for (const key of Object.keys(payload) as (keyof TaskPayload)[]) {
+        const prior = task[key as keyof Task];
+        (previousPayload as Record<string, unknown>)[key as string] =
+          prior == null ? "" : prior;
+      }
+
       const optimistic: Task = { ...task, ...payload };
       setAllTasks((prev) =>
         prev.map((row) => (row._uuid === task._uuid ? optimistic : row))
@@ -1442,6 +1503,26 @@ export default function TaskManager({
         setPanelTask((prev) =>
           prev != null && prev._uuid === updated._uuid ? updated : prev
         );
+        const title = (task.Issue ?? "").trim() || "Untitled task";
+        pushUndo({
+          title: "Task moved",
+          message: `${task.id} · ${title}`,
+          onUndo: async () => {
+            const restored = await updateTask(
+              mode,
+              task._uuid,
+              previousPayload
+            );
+            setAllTasks((prev) =>
+              prev.map((row) =>
+                row._uuid === restored._uuid ? restored : row
+              )
+            );
+            setPanelTask((prev) =>
+              prev != null && prev._uuid === restored._uuid ? restored : prev
+            );
+          },
+        });
       } catch (err) {
         setAllTasks((prev) =>
           prev.map((row) => (row._uuid === task._uuid ? task : row))
@@ -1449,7 +1530,7 @@ export default function TaskManager({
         throw err;
       }
     },
-    [mode, projectDependencies, projectTasks]
+    [mode, projectDependencies, projectTasks, pushUndo]
   );
 
   const handleCreateBoardBucket = useCallback(
@@ -1531,28 +1612,16 @@ export default function TaskManager({
     [mode, selectedProjectId]
   );
 
-  const confirmBulkDelete = useCallback(async () => {
+  const confirmBulkDelete = useCallback(() => {
     if (selectedIds.size === 0) return;
-    setBulkApplying(true);
     setBulkActionError(null);
-    const taskIds = Array.from(selectedIds);
-    try {
-      await deleteTasksApi(mode, taskIds);
-      const deleted = new Set(taskIds);
-      setAllTasks((prev) => prev.filter((task) => !deleted.has(task._uuid)));
-      setPanelTask((prev) =>
-        prev != null && deleted.has(prev._uuid) ? undefined : prev
-      );
-      clearSelection();
-      setBulkDeleteConfirmOpen(false);
-    } catch (err) {
-      setBulkActionError(
-        err instanceof Error ? err.message : "Failed to delete selected tasks."
-      );
-    } finally {
-      setBulkApplying(false);
-    }
-  }, [selectedIds, mode, clearSelection]);
+    const selected = allTasksRef.current.filter((task) =>
+      selectedIds.has(task._uuid)
+    );
+    clearSelection();
+    setBulkDeleteConfirmOpen(false);
+    scheduleTasksDeleteUndo(selected);
+  }, [selectedIds, clearSelection, scheduleTasksDeleteUndo]);
 
   const confirmRenumberProject = useCallback(async () => {
     if (!selectedProjectId) return;
@@ -2548,7 +2617,15 @@ export default function TaskManager({
       pushUndo({
         title: "Subtask promoted successfully",
         message: undoMessagePromote(subtask),
-        entries: [{ taskUuid: subtask._uuid, previousParentId }],
+        onUndo: async () => {
+          const restored = await updateTask(mode, subtask._uuid, {
+            parent_task_id: previousParentId,
+          });
+          mergeTaskIntoList(restored);
+          setPanelTask((prev) =>
+            prev != null && prev._uuid === restored._uuid ? restored : prev
+          );
+        },
       });
     },
     [mergeTaskIntoList, mode, projectTasks, pushUndo]
@@ -2625,7 +2702,31 @@ export default function TaskManager({
         pushUndo({
           title: "Task moved under parent successfully",
           message,
-          entries: [{ taskUuid: task._uuid, previousParentId }],
+          onUndo: async () => {
+            const restored = await updateTask(mode, task._uuid, {
+              parent_task_id: previousParentId,
+            });
+            mergeTaskIntoList(restored);
+            setPanelTask((prev) =>
+              prev != null && prev._uuid === restored._uuid ? restored : prev
+            );
+            if (previousParentId) {
+              setExpandedParentIds((prev) => {
+                const next = new Set(prev);
+                const parentTask = projectTasks.find(
+                  (row) => row._uuid === previousParentId
+                );
+                if (parentTask) {
+                  for (const id of hierarchyExpandIds(parentTask, projectTasks)) {
+                    next.add(id);
+                  }
+                } else {
+                  next.add(previousParentId);
+                }
+                return next;
+              });
+            }
+          },
         });
       }
     },
@@ -2708,7 +2809,39 @@ export default function TaskManager({
                   ? "Task moved under parent successfully"
                   : "Tasks moved under parent successfully",
               message: undoMessageBulk(pickerTasks.length, parent),
-              entries: undoEntries,
+              onUndo: async () => {
+                for (const entry of undoEntries) {
+                  const restored = await updateTask(mode, entry.taskUuid, {
+                    parent_task_id: entry.previousParentId,
+                  });
+                  mergeTaskIntoList(restored);
+                  setPanelTask((prev) =>
+                    prev != null && prev._uuid === restored._uuid
+                      ? restored
+                      : prev
+                  );
+                  const previousParentId = entry.previousParentId;
+                  if (previousParentId) {
+                    setExpandedParentIds((prev) => {
+                      const next = new Set(prev);
+                      const parentTask = projectTasks.find(
+                        (row) => row._uuid === previousParentId
+                      );
+                      if (parentTask) {
+                        for (const id of hierarchyExpandIds(
+                          parentTask,
+                          projectTasks
+                        )) {
+                          next.add(id);
+                        }
+                      } else {
+                        next.add(previousParentId);
+                      }
+                      return next;
+                    });
+                  }
+                }
+              },
             });
           }
           clearSelection();
@@ -2737,49 +2870,15 @@ export default function TaskManager({
     ]
   );
 
-  const handleHierarchyUndo = useCallback(async () => {
-    if (!undoAction) return;
-    setUndoing(true);
-    try {
-      for (const entry of undoAction.entries) {
-        const updated = await updateTask(mode, entry.taskUuid, {
-          parent_task_id: entry.previousParentId,
-        });
-        mergeTaskIntoList(updated);
-        setPanelTask((prev) =>
-          prev != null && prev._uuid === updated._uuid ? updated : prev
-        );
-        if (entry.previousParentId) {
-          const previousParentId = entry.previousParentId;
-          setExpandedParentIds((prev) => {
-            const next = new Set(prev);
-            const parentTask = projectTasks.find(
-              (row) => row._uuid === previousParentId
-            );
-            if (parentTask) {
-              for (const id of hierarchyExpandIds(parentTask, projectTasks)) {
-                next.add(id);
-              }
-            } else {
-              next.add(previousParentId);
-            }
-            return next;
-          });
-        }
-      }
-      dismissUndo();
-    } catch (err) {
-      setPickerError(
-        err instanceof Error ? err.message : "Could not undo hierarchy change."
-      );
-    } finally {
-      setUndoing(false);
-    }
-  }, [dismissUndo, mergeTaskIntoList, mode, projectTasks, undoAction]);
-
   const handleWorkspaceUndo = useCallback(async () => {
     if (undoAction) {
-      await handleHierarchyUndo();
+      try {
+        await performActionUndo();
+      } catch (err) {
+        setPickerError(
+          err instanceof Error ? err.message : "Could not undo that change."
+        );
+      }
       return;
     }
     const { entry, stack } = popInlineUndo(inlineUndoRef.current);
@@ -2795,7 +2894,7 @@ export default function TaskManager({
       entry.previousValue,
       { recordUndo: false }
     );
-  }, [handleHierarchyUndo, handleInlineFieldUpdate, undoAction]);
+  }, [handleInlineFieldUpdate, performActionUndo, undoAction]);
 
   const handleWorkspaceRedo = useCallback(async () => {
     const { entry, stack } = popInlineRedo(inlineUndoRef.current);
@@ -2815,17 +2914,25 @@ export default function TaskManager({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (panelTask !== undefined || !canEditTasks) return;
+      if (!canEditTasks) return;
       if (isEditableTarget(event.target)) return;
 
       const command = resolveKeyboardCommand(event);
       if (command === "undo") {
-        if (!undoAction && inlineUndoRef.current.past.length === 0) return;
+        // Toast actions (delete / hierarchy / board) win even with the panel open.
+        if (undoAction) {
+          event.preventDefault();
+          void handleWorkspaceUndo();
+          return;
+        }
+        if (panelTask !== undefined) return;
+        if (inlineUndoRef.current.past.length === 0) return;
         event.preventDefault();
         void handleWorkspaceUndo();
         return;
       }
       if (command === "redo") {
+        if (panelTask !== undefined) return;
         if (inlineUndoRef.current.future.length === 0) return;
         event.preventDefault();
         void handleWorkspaceRedo();
@@ -4143,11 +4250,11 @@ export default function TaskManager({
       <ConfirmDialog
         open={bulkDeleteConfirmOpen}
         title="Delete selected tasks?"
-        description={`Delete ${selectedIds.size} selected task${selectedIds.size === 1 ? "" : "s"}? This cannot be undone.`}
+        description={`Delete ${selectedIds.size} selected task${selectedIds.size === 1 ? "" : "s"}? You can undo for a few seconds afterward.`}
         confirmLabel="Delete"
         variant="danger"
         loading={bulkApplying}
-        onConfirm={() => void confirmBulkDelete()}
+        onConfirm={() => confirmBulkDelete()}
         onCancel={() => {
           if (!bulkApplying) setBulkDeleteConfirmOpen(false);
         }}
@@ -4165,10 +4272,10 @@ export default function TaskManager({
         }}
       />
 
-      <HierarchyUndoToast
+      <ActionUndoToast
         action={undoAction}
         undoing={undoing}
-        onUndo={() => void handleHierarchyUndo()}
+        onUndo={() => void handleWorkspaceUndo()}
         onDismiss={dismissUndo}
       />
 

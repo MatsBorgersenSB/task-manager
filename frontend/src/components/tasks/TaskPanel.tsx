@@ -28,7 +28,7 @@ import {
   taskLabelIds,
   type ProjectBoardLabel,
 } from "@/lib/tasks/boardMeta";
-import { deleteTaskApi, setTaskNumberApi } from "@/lib/tasks/api";
+import { setTaskNumberApi } from "@/lib/tasks/api";
 import {
   reopenFieldsForSbStatus,
   sbStatusChangeRequiresPredecessorCheck,
@@ -1068,12 +1068,16 @@ export default function TaskPanel({
 
   async function confirmDeleteTask() {
     if (!activeTask) return;
+    if (!onDeleted) {
+      setDeleteError("Delete is unavailable.");
+      return;
+    }
     setDeleting(true);
     setDeleteError(null);
     try {
-      await deleteTaskApi(mode, activeTask._uuid);
+      // Parent owns deferred delete + Undo toast (task stays in DB until toast commits).
+      onDeleted(activeTask);
       setDeleteConfirmOpen(false);
-      onDeleted?.(activeTask);
       onClose();
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : "Failed to delete task.");
@@ -1177,7 +1181,7 @@ export default function TaskPanel({
       <ConfirmDialog
         open={deleteConfirmOpen}
         title="Delete task?"
-        description="Are you sure you want to delete this task?"
+        description="Delete this task? You can undo for a few seconds afterward."
         confirmLabel="Delete"
         variant="danger"
         loading={deleting}
