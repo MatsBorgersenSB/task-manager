@@ -10,6 +10,7 @@ import {
 import InternalChatPanel from "@/components/chat/InternalChatPanel";
 import NotificationCenter from "@/components/NotificationCenter";
 import { isInternal } from "@/lib/roles";
+import { appShellViewportLockClasses } from "@/lib/tasks/tableViewportLayout";
 import { ui } from "@/lib/ui/classes";
 
 type MaxWidth = "5xl" | "6xl" | "7xl";
@@ -24,6 +25,11 @@ type AppShellProps = {
   maxWidth?: MaxWidth;
   /** Use full viewport width (no max-w-* / mx-auto centering). */
   fullWidth?: boolean;
+  /**
+   * Lock the page to the viewport so only an inner region (e.g. table body)
+   * scrolls. Used by the task table workspace.
+   */
+  lockViewport?: boolean;
   children: ReactNode;
   mainClassName?: string;
 };
@@ -43,10 +49,12 @@ export default function AppShell({
   headerActions,
   maxWidth = "7xl",
   fullWidth = false,
+  lockViewport = false,
   children,
   mainClassName = "",
 }: AppShellProps) {
   const chatEnabled = isInternal(userRole);
+  const viewportLock = appShellViewportLockClasses(lockViewport);
   const mainLayoutClass = fullWidth
     ? "w-full px-3 pt-1.5 pb-1.5 sm:px-3"
     : `${ui.container} ${maxWidthClass[maxWidth]}`;
@@ -54,7 +62,7 @@ export default function AppShell({
   return (
     <ChatPanelProvider enabled={chatEnabled}>
       {userEmail ? <AccessTrackingProvider /> : null}
-      <div className={ui.page}>
+      <div className={viewportLock.page}>
         <AppHeader
           pageTitle={pageTitle}
           pageDescription={pageDescription}
@@ -78,7 +86,7 @@ export default function AppShell({
         <main
           className={`${mainLayoutClass} ${
             fullWidth ? ui.workspaceStackCompact : ui.workspaceStack
-          } overflow-visible ${mainClassName}`}
+          } ${viewportLock.main} ${mainClassName}`}
         >
           {children}
         </main>

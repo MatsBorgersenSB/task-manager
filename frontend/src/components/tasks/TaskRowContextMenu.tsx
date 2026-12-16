@@ -7,6 +7,7 @@ import {
   canMoveTaskToSubtask,
   canReparentSubtask,
 } from "@/lib/tasks/subtasks";
+import { HIERARCHY_ACTION_LABELS } from "@/lib/tasks/hierarchyControls";
 
 export type TaskRowContextMenuState = {
   task: Task;
@@ -107,7 +108,7 @@ export default function TaskRowContextMenu({
               onClose();
             }}
           >
-            ↳ Move Under Task…
+            {HIERARCHY_ACTION_LABELS.moveUnder}
           </button>
         ) : null}
 
@@ -121,7 +122,7 @@ export default function TaskRowContextMenu({
               onClose();
             }}
           >
-            Promote to main task
+            {HIERARCHY_ACTION_LABELS.makeMain}
           </button>
         ) : null}
 
@@ -135,7 +136,7 @@ export default function TaskRowContextMenu({
               onClose();
             }}
           >
-            Move to different parent
+            {HIERARCHY_ACTION_LABELS.changeParent}
           </button>
         ) : null}
       </div>

@@ -17,6 +17,7 @@ Before non-trivial changes, follow **`CONSTITUTION.md`** at the repo root (also 
 - **Schema drift:** Add numbered migrations under `supabase/migrations/`; use capability/fallback helpers when columns may be missing in prod.
 - **Tables:** Use `project_users` and `invites` (not `project_members` / `client_invitations`).
 - **Field mapping:** UI ↔ DB only via `lib/tasks/db-mapper.ts` / `labels.ts`.
+- **Apple-bar UX:** Aim for Apple-level simplicity and polish. Common actions must be obvious where the user already is; symmetric actions (e.g. main↔subtask) must be equally discoverable. Shortcuts/menus are accelerators, not the only path.
 - **Git:** Commit / push / deploy only when the user asks. Deploy = push `main` (Vercel root = `frontend`). SQL migrations are applied manually in Supabase.
 - **Local before publish:** Make and check every change on http://localhost:3000 before push to `main` or running new SQL in Supabase.
 

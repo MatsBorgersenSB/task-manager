@@ -2,7 +2,7 @@
 
 **Purpose:** Handover constitution for AI agents and human developers working on this codebase.  
 **Product:** Standard Bio Task Manager (internal) + Project Portal (client).  
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-16
 
 Read this document before making non-trivial changes. Prefer matching existing patterns over inventing new ones.
 
@@ -15,6 +15,7 @@ Build and maintain a reliable collaboration system where:
 - **Standard Bio (SB) internal staff** manage commissioning / plant tasks with full internal fields, owners, templates, and admin tools.
 - **External clients** see only shared projects and **client-visible** tasks through the Project Portal.
 - Security is enforced by **Supabase RLS + role gates**, not by UI hiding alone.
+- **The product feels as simple and polished as Apple software** — obvious controls, calm UI, and reversible actions.
 
 Company email domain: `standard.bio` (`NEXT_PUBLIC_COMPANY_EMAIL_DOMAIN`).
 
@@ -30,6 +31,7 @@ Company email domain: `standard.bio` (`NEXT_PUBLIC_COMPANY_EMAIL_DOMAIN`).
 6. **Do not commit secrets.** `.env.local` is local only. Never print full API keys in logs or chat.
 7. **Do not push/deploy or commit unless the user asks.** When asked to deploy, push `main` (Vercel Root Directory = `frontend`).
 8. **Prefer small, focused diffs.** Match existing naming, UI (`@/lib/ui/classes`), and file placement.
+9. **Apple-bar UX.** Aim for Apple-level simplicity and quality. If a capable user needs a tip, shortcut legend, or buried menu to complete a common action, the UX is not done.
 
 ---
 
@@ -133,6 +135,17 @@ Assignment order (DB `ensure_user_profile`):
 - Task panel fields go through `panelFields` / `TaskPanelField` — don’t fork one-off editors without need.
 - When adding filters/exports, respect internal vs client mode.
 
+### Apple-bar UX (required)
+
+Treat UX quality as a hard product constraint, not polish after the fact.
+
+- **Obvious over clever.** Primary actions must be visible where the user already is. Keyboard shortcuts and context menus are accelerators, not the only path.
+- **Symmetric actions.** If A→B is easy (e.g. main task → subtask), B→A must be equally easy and equally discoverable (e.g. subtask → main task).
+- **One clear next step.** Prefer a single obvious control over multiple competing entry points that hide the same capability differently.
+- **Fewer steps, calm UI.** Remove friction, jargon, and clutter. Match existing `ui.*` patterns; do not invent a new design language.
+- **Undo and safety.** Destructive or hierarchy-changing actions should be reversible or clearly confirmed.
+- **Bar test.** Before shipping UI: would this feel simple and intentional on an Apple product? If not, simplify discoverability first.
+
 ### Scripts
 
 - Run from `frontend/` with `node --env-file=.env.local …` (see `package.json` scripts).
@@ -191,6 +204,7 @@ Assignment order (DB `ensure_user_profile`):
 - [ ] Field names go through **db-mapper / labels**?
 - [ ] No secrets in git or client bundle?
 - [ ] UI matches existing `ui` patterns (no random new design language)?
+- [ ] Apple-bar UX: common actions obvious and symmetric (not shortcut-/menu-only)?
 - [ ] Change was made and checked locally before publish?
 
 ---
@@ -219,5 +233,6 @@ Update this Constitution when:
 - A new privileged script or env var is introduced
 - Client/internal boundary rules change
 - Deploy or migration process changes
+- Product UX bar or interaction principles change
 
 Keep it actionable. Prefer linking to code over duplicating long implementation detail.

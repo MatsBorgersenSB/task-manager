@@ -250,13 +250,27 @@ section:fullscreen {
   flex-shrink: 0;
 }
 
-/* Table view: fill viewport below app header; only table body scrolls */
+/* Prevent document scroll while the height-locked table workspace is mounted. */
+html:has(.task-workspace-table-layout),
+body:has(.task-workspace-table-layout) {
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Table view: fill remaining viewport below app header; only table body scrolls.
+   Height comes from the locked AppShell flex column (not a fragile dvh calc),
+   so expanding below-table panels shrinks this area instead of scrolling the page. */
 .task-workspace-table-layout {
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 3.5rem - 0.5rem);
-  max-height: calc(100dvh - 3.5rem - 0.5rem);
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: hidden;
+}
+
+/* Keep banners / project-details as solid flex siblings; only the table flexes. */
+main:has(> .task-workspace-table-layout) > :not(.task-workspace-table-layout) {
+  flex-shrink: 0;
 }
 
 .task-workspace-table-layout .task-fullscreen-host {

@@ -226,6 +226,31 @@ export type GanttTaskBuildResult = {
   taskById: Map<string, Task>;
 };
 
+/**
+ * Gantt always needs the full WBS under each visible main task.
+ * Table expand/collapse must not hide related subtasks from the chart.
+ */
+export function collectTasksForGantt(
+  filteredMainTasks: Task[],
+  projectTasks: Task[]
+): Task[] {
+  const result: Task[] = [];
+  const seen = new Set<string>();
+
+  for (const main of filteredMainTasks) {
+    if (main.parent_task_id || seen.has(main._uuid)) continue;
+    seen.add(main._uuid);
+    result.push(main);
+    for (const child of getDescendantTasks(projectTasks, main._uuid)) {
+      if (seen.has(child._uuid)) continue;
+      seen.add(child._uuid);
+      result.push(child);
+    }
+  }
+
+  return result;
+}
+
 export function buildGanttTasks(
   tasks: Task[],
   dependencies: TaskDependency[] = []

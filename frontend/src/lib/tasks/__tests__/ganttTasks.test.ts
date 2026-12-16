@@ -4,10 +4,118 @@ import {
   GANTT_DATE_COLUMN_WIDTH,
   GANTT_DAYS_COLUMN_WIDTH,
   GANTT_NAME_COLUMN_WIDTH,
+  buildGanttTasks,
+  collectTasksForGantt,
   formatGanttTableDate,
   ganttTaskDurationDays,
   resolveGanttScheduleEdit,
 } from "../ganttTasks";
+import type { Task } from "../types";
+
+const MAIN_CONTROL: Task = {
+  id: 1,
+  _uuid: "uuid-control",
+  project_id: "proj-1",
+  Issue: "Control system",
+  areaCode: "CSP",
+  status: "In Progress",
+  "Intervention Date": "2026-01-05",
+  "Date Due": "2026-01-06",
+};
+
+const SUB_PLC: Task = {
+  id: 2,
+  _uuid: "uuid-plc",
+  project_id: "proj-1",
+  parent_task_id: "uuid-control",
+  Issue: "PLC",
+  status: "Pending",
+  "Intervention Date": "2026-01-05",
+  "Date Due": "2026-01-20",
+};
+
+const SUB_CABINET: Task = {
+  id: 3,
+  _uuid: "uuid-cabinet",
+  project_id: "proj-1",
+  parent_task_id: "uuid-control",
+  Issue: "Control Cabinet",
+  status: "Pending",
+  "Intervention Date": "2026-01-10",
+  "Date Due": "2026-01-12",
+};
+
+const MAIN_WETTING: Task = {
+  id: 4,
+  _uuid: "uuid-wetting",
+  project_id: "proj-1",
+  Issue: "Wetting spray",
+  areaCode: "CWE",
+  status: "In Progress",
+  "Intervention Date": "2026-01-12",
+  "Date Due": "2026-01-18",
+};
+
+const SUB_SD_PRINT: Task = {
+  id: 5,
+  _uuid: "uuid-sd-print",
+  project_id: "proj-1",
+  parent_task_id: "uuid-wetting",
+  Issue: "SD print",
+  status: "Completed",
+  "Intervention Date": "2025-12-18",
+  "Date Due": "2025-12-18",
+  is_milestone: true,
+};
+
+const ALL_PROJECT_TASKS: Task[] = [
+  MAIN_CONTROL,
+  SUB_PLC,
+  SUB_CABINET,
+  MAIN_WETTING,
+  SUB_SD_PRINT,
+];
+
+test("collectTasksForGantt includes related subtasks even when table rows are collapsed mains only", () => {
+  // Table visibleTasks with every parent collapsed = mains only
+  const collapsedTableRows = [MAIN_CONTROL, MAIN_WETTING];
+
+  const forGantt = collectTasksForGantt(collapsedTableRows, ALL_PROJECT_TASKS);
+
+  assert.deepEqual(
+    forGantt.map((task) => task._uuid),
+    [
+      "uuid-control",
+      "uuid-plc",
+      "uuid-cabinet",
+      "uuid-wetting",
+      "uuid-sd-print",
+    ]
+  );
+});
+
+test("buildGanttTasks nests subtasks under each main task project group", () => {
+  const source = collectTasksForGantt(
+    [MAIN_CONTROL, MAIN_WETTING],
+    ALL_PROJECT_TASKS
+  );
+  const { ganttTasks } = buildGanttTasks(source);
+
+  assert.deepEqual(
+    ganttTasks.map((row) => ({ id: row.id, type: row.type, project: row.project })),
+    [
+      { id: "group-uuid-control", type: "project", project: undefined },
+      { id: "uuid-plc", type: "task", project: "group-uuid-control" },
+      { id: "uuid-cabinet", type: "task", project: "group-uuid-control" },
+      { id: "group-uuid-wetting", type: "project", project: undefined },
+      {
+        id: "uuid-sd-print",
+        type: "milestone",
+        project: "group-uuid-wetting",
+      },
+    ]
+  );
+});
 
 test("formatGanttTableDate returns compact short date without weekday", () => {
   const aug28 = new Date(2026, 7, 28, 12, 0, 0);

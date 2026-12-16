@@ -90,6 +90,10 @@ import {
   listParentTaskCandidates,
   taskDisplayId,
 } from "@/lib/tasks/subtasks";
+import {
+  HIERARCHY_ACTION_LABELS,
+  buildTaskHierarchyHeaderActions,
+} from "@/lib/tasks/hierarchyControls";
 import { ui } from "@/lib/ui/classes";
 
 const PANEL_WIDTH_STORAGE_KEY = "task-panel-width";
@@ -521,6 +525,12 @@ export default function TaskPanel({
   const moveUnderParentEnabled =
     Boolean(onMoveToSubtask && activeTask) &&
     (isSubtask ? canReparent : canMoveToSubtask);
+  const hierarchyHeaderActions = buildTaskHierarchyHeaderActions({
+    canEdit: canEditPanel && !isNew,
+    isSubtask,
+    canMoveUnder: moveUnderParentEnabled,
+    canPromote: Boolean(isSubtask && onPromoteSubtask),
+  });
 
   const effectiveShowClientFields =
     !isInternal || (isProjectShared && showClientFields);
@@ -1378,6 +1388,38 @@ export default function TaskPanel({
                   </button>
                 ) : null}
 
+                {hierarchyHeaderActions.map((action) => (
+                  <button
+                    key={action.id}
+                    type="button"
+                    disabled={
+                      deleting ||
+                      saving ||
+                      moveLoading ||
+                      subtaskBusyId != null ||
+                      (action.id === "move_under" && !moveUnderParentEnabled)
+                    }
+                    onClick={() => {
+                      if (action.id === "make_main" && activeTask && onPromoteSubtask) {
+                        void runSubtaskAction(activeTask, () =>
+                          onPromoteSubtask(activeTask)
+                        );
+                        return;
+                      }
+                      if (action.id === "move_under" && onMoveToSubtask) {
+                        setMoveError(null);
+                        setMoveModalMode(isSubtask ? "reparent" : "convert");
+                        setMoveModalOpen(true);
+                      }
+                    }}
+                    title={`${action.label} (${action.shortcut})`}
+                    className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-white px-2 py-0.5 text-[11px] font-semibold text-primary shadow-sm transition hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {action.id === "make_main" ? <MainTaskIcon /> : <HierarchyIcon />}
+                    <span>{action.label}</span>
+                  </button>
+                ))}
+
                 {subtasks.length > 0 ? (
                   <span className="inline-flex items-center rounded-full bg-slate-200/75 px-2 py-0.5 text-[11px] font-medium text-primary/80">
                     {subtasks.length} subtask{subtasks.length === 1 ? "" : "s"}
@@ -1507,8 +1549,8 @@ export default function TaskPanel({
                             <span className="inline-flex items-center gap-2">
                               <HierarchyIcon />
                               {isSubtask
-                                ? "Change Parent Task…"
-                                : "Move Under Parent…"}
+                                ? HIERARCHY_ACTION_LABELS.changeParent
+                                : HIERARCHY_ACTION_LABELS.moveUnder}
                             </span>
                             <kbd className="rounded border border-border bg-slate-100 px-1 py-px font-mono text-[10px] text-muted">
                               M
@@ -1535,7 +1577,7 @@ export default function TaskPanel({
                           >
                             <span className="inline-flex items-center gap-2">
                               <MainTaskIcon />
-                              Promote to Main Task
+                              {HIERARCHY_ACTION_LABELS.makeMain}
                             </span>
                             <kbd className="rounded border border-border bg-slate-100 px-1 py-px font-mono text-[10px] text-muted">
                               P

@@ -50,12 +50,12 @@ const SHORTCUTS: ShortcutItem[] = [
   },
   {
     keys: ["M"],
-    description: "Move open task under a parent task (when Task Panel is open)",
+    description: "Move under… — attach open task as a subtask (Task Panel open)",
     internalOnly: true,
   },
   {
     keys: ["P"],
-    description: "Promote open subtask to a main task (when Task Panel is open)",
+    description: "Make main task — promote open subtask (Task Panel open)",
     internalOnly: true,
   },
   {

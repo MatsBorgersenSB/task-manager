@@ -74,7 +74,7 @@ export default function AppHeader({
     : "mx-auto flex max-w-7xl flex-col gap-3 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-6";
 
   return (
-    <header className="no-print sticky top-0 z-50 border-b border-primary-light bg-[#0B2A2F] shadow-header">
+    <header className="no-print sticky top-0 z-50 shrink-0 border-b border-primary-light bg-[#0B2A2F] shadow-header">
       <div className={innerClass}>
         <div className="flex min-w-0 flex-wrap items-center gap-3 sm:gap-4">
           <BrandLogo variant="light" />

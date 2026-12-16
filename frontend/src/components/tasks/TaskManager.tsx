@@ -23,6 +23,7 @@ import CalendarView, {
   type CalendarDateMode,
 } from "@/components/tasks/CalendarView";
 import GanttView from "@/components/GanttView";
+import { collectTasksForGantt } from "@/lib/tasks/ganttTasks";
 import BoardView from "@/components/tasks/BoardView";
 import ChartsView from "@/components/tasks/ChartsView";
 import ClampedComment from "@/components/tasks/ClampedComment";
@@ -183,6 +184,7 @@ import {
   deleteUndoTitle,
 } from "@/lib/tasks/actionUndo";
 import { resolveKeyboardCommand } from "@/lib/tasks/draftHistory";
+import { projectDetailsBelowTableClasses } from "@/lib/tasks/tableViewportLayout";
 import {
   createInlineUndoStack,
   popInlineRedo,
@@ -910,6 +912,12 @@ export default function TaskManager({
         filters.sort === "execution" ? compareExecutionOrder : undefined
       ),
     [filteredMainTasksForView, expandedParentIds, projectTasks, filters.sort]
+  );
+
+  /** Gantt ignores table expand/collapse so every main keeps its related subtasks. */
+  const ganttSourceTasks = useMemo(
+    () => collectTasksForGantt(filteredMainTasksForView, projectTasks),
+    [filteredMainTasksForView, projectTasks]
   );
 
   const tableDisplayRows = useMemo(
@@ -3473,6 +3481,7 @@ export default function TaskManager({
 
       <AppShell
         fullWidth
+        lockViewport={useTableViewportLayout}
         pageTitle={headerTitle}
         pageDescription={subtitle ?? viewModeDescription(mode)}
         userEmail={userEmail}
@@ -3719,7 +3728,7 @@ export default function TaskManager({
               </p>
             ) : (
               <GanttView
-                tasks={visibleTasks}
+                tasks={ganttSourceTasks}
                 dependencies={projectDependencies}
                 onSelectTask={openPanel}
                 onScheduleChange={
@@ -4174,7 +4183,11 @@ export default function TaskManager({
         </div>
 
         {selectedProject ? (
-          <div className={focusMode ? "hidden" : undefined}>
+          <div
+            className={`${
+              focusMode ? "hidden" : ""
+            } ${projectDetailsBelowTableClasses(useTableViewportLayout)}`.trim()}
+          >
             <ProjectDetailsPanel
               project={selectedProject}
               stats={projectStats}
