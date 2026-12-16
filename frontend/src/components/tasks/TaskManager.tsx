@@ -181,6 +181,9 @@ import {
 import {
   deleteUndoMessage,
   deleteUndoTitle,
+  ganttScheduleUndoMessage,
+  ganttScheduleUndoTitle,
+  shouldOfferGanttScheduleUndo,
 } from "@/lib/tasks/actionUndo";
 import { resolveKeyboardCommand } from "@/lib/tasks/draftHistory";
 import { projectDetailsBelowTableClasses } from "@/lib/tasks/tableViewportLayout";
@@ -1400,9 +1403,19 @@ export default function TaskManager({
   const handleGanttScheduleChange = useCallback(
     async (task: Task, startDate: string, endDate: string) => {
       const taskId = task._uuid;
+      const previousStart =
+        normalizeDateInput(task["Intervention Date"] ?? task.intervention_date) ??
+        "";
       const previousDue = normalizeDateInput(task["Date Due"]) ?? "";
+      const nextStart = normalizeDateInput(startDate) ?? "";
       const nextDue = normalizeDateInput(endDate) ?? "";
       const dueChanged = previousDue !== nextDue;
+      const offerUndo = shouldOfferGanttScheduleUndo(
+        previousStart,
+        previousDue,
+        nextStart,
+        nextDue
+      );
       const ownedBaseline =
         dueChanged && dueShiftBaselineRef.current[taskId] == null;
       if (ownedBaseline) {
@@ -1411,6 +1424,10 @@ export default function TaskManager({
       const payload = {
         "Intervention Date": startDate,
         "Date Due": endDate,
+      };
+      const previousPayload = {
+        "Intervention Date": previousStart || startDate,
+        "Date Due": previousDue || endDate,
       };
       const optimistic: Task = {
         ...task,
@@ -1440,6 +1457,33 @@ export default function TaskManager({
             normalizeDateInput(updated["Date Due"]) ?? nextDue
           );
         }
+        if (offerUndo) {
+          pushUndo({
+            title: ganttScheduleUndoTitle(),
+            message: ganttScheduleUndoMessage(task),
+            onUndo: async () => {
+              const restored = await updateTask(mode, taskId, previousPayload);
+              setAllTasks((prev) =>
+                prev.map((row) =>
+                  row._uuid === restored._uuid ? restored : row
+                )
+              );
+              setPanelTask((prev) =>
+                prev != null && prev._uuid === restored._uuid ? restored : prev
+              );
+              if (dueChanged) {
+                rememberDueDateBaseline(
+                  taskId,
+                  normalizeDateInput(updated["Date Due"]) ?? nextDue
+                );
+                await enqueueDueDateShift(
+                  taskId,
+                  normalizeDateInput(restored["Date Due"]) ?? previousDue
+                );
+              }
+            },
+          });
+        }
       } catch (err) {
         setAllTasks((prev) =>
           prev.map((row) => (row._uuid === taskId ? task : row))
@@ -1453,7 +1497,13 @@ export default function TaskManager({
         throw err;
       }
     },
-    [clearDueDateShift, enqueueDueDateShift, mode, rememberDueDateBaseline]
+    [
+      clearDueDateShift,
+      enqueueDueDateShift,
+      mode,
+      pushUndo,
+      rememberDueDateBaseline,
+    ]
   );
 
   const handleBoardMove = useCallback(

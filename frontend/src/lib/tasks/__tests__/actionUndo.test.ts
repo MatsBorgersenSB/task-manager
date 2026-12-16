@@ -3,7 +3,10 @@ import test from "node:test";
 import {
   deleteUndoMessage,
   deleteUndoTitle,
+  ganttScheduleUndoMessage,
+  ganttScheduleUndoTitle,
   shouldFlushCommitOnReplace,
+  shouldOfferGanttScheduleUndo,
 } from "../actionUndo";
 
 test("deleteUndoTitle is singular or plural", () => {
@@ -28,4 +31,46 @@ test("deleteUndoMessage summarizes one or many tasks", () => {
 test("shouldFlushCommitOnReplace only when previous action had a commit", () => {
   assert.equal(shouldFlushCommitOnReplace(false), false);
   assert.equal(shouldFlushCommitOnReplace(true), true);
+});
+
+test("Gantt schedule changes offer undo with a clear toast message", () => {
+  assert.equal(ganttScheduleUndoTitle(), "Schedule updated");
+  assert.equal(
+    ganttScheduleUndoMessage({ id: 7, Issue: "PLC" }),
+    "7 · PLC"
+  );
+  assert.equal(
+    ganttScheduleUndoMessage({ id: 3, Issue: "  " }),
+    "3 · Untitled task"
+  );
+});
+
+test("noop Gantt drags do not offer undo; real From/To moves do", () => {
+  assert.equal(
+    shouldOfferGanttScheduleUndo(
+      "2026-01-05",
+      "2026-01-20",
+      "2026-01-05",
+      "2026-01-20"
+    ),
+    false
+  );
+  assert.equal(
+    shouldOfferGanttScheduleUndo(
+      "2026-01-05",
+      "2026-01-20",
+      "2026-01-10",
+      "2026-01-25"
+    ),
+    true
+  );
+  assert.equal(
+    shouldOfferGanttScheduleUndo(
+      "2026-01-05",
+      "2026-01-20",
+      "2026-01-05",
+      "2026-01-25"
+    ),
+    true
+  );
 });

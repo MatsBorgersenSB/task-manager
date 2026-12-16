@@ -23,3 +23,25 @@ export function deleteUndoMessage(tasks: DeleteUndoTaskSummary[]): string {
 export function shouldFlushCommitOnReplace(previousHadCommit: boolean): boolean {
   return previousHadCommit;
 }
+
+export function ganttScheduleUndoTitle(): string {
+  return "Schedule updated";
+}
+
+export function ganttScheduleUndoMessage(task: {
+  id: number;
+  Issue?: string | null;
+}): string {
+  const title = (task.Issue ?? "").trim() || "Untitled task";
+  return `${task.id} · ${title}`;
+}
+
+/** True when a Gantt From/To change should offer Undo. */
+export function shouldOfferGanttScheduleUndo(
+  previousStart: string,
+  previousEnd: string,
+  nextStart: string,
+  nextEnd: string
+): boolean {
+  return previousStart !== nextStart || previousEnd !== nextEnd;
+}

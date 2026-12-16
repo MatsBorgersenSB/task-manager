@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,6 +11,14 @@ import {
 } from "react";
 import { Gantt, type Task as GanttTask } from "gantt-task-react";
 import GanttTimelineScaleSelector from "@/components/tasks/GanttTimelineScaleSelector";
+import {
+  ganttPointerReleaseAction,
+  isGanttBarDrag,
+  isGanttChartSvgTarget,
+  pointerMovementPx,
+  shouldCancelGanttDragOnKey,
+  shouldOpenTaskFromGanttClick,
+} from "@/lib/tasks/ganttDragGuard";
 import {
   GANTT_DATE_COLUMN_WIDTH,
   GANTT_DAYS_COLUMN_WIDTH,
@@ -581,8 +590,19 @@ export default function GanttView({
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<Set<string>>(
     () => new Set()
   );
+  /** Bumps to remount gantt-task-react and clear sticky SVG-only drag state. */
+  const [interactionResetKey, setInteractionResetKey] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollRatioRef = useRef<number | null>(null);
+  const dragSessionRef = useRef<{
+    startX: number;
+    startY: number;
+    active: boolean;
+    pointerId: number | null;
+  } | null>(null);
+  /** Last bar gesture was a hold-and-drag (not a click-to-open). */
+  const lastBarGestureWasDragRef = useRef(false);
+  const clickResetTimerRef = useRef<number | null>(null);
 
   const scaleConfig = GANTT_TIMELINE_SCALE_CONFIG[timelineScale];
   const viewDate = useMemo(
@@ -655,18 +675,207 @@ export default function GanttView({
     Math.max(320, ganttTasks.length * 48 + 88)
   );
 
-  const handleScaleChange = useCallback((next: GanttTimelineScale) => {
+  const captureScrollRatio = useCallback(() => {
     const container = scrollRef.current;
-    if (container) {
-      const maxScroll = container.scrollWidth - container.clientWidth;
-      if (maxScroll > 0) {
-        scrollRatioRef.current = container.scrollLeft / maxScroll;
-      }
+    if (!container) return;
+    const maxScroll = container.scrollWidth - container.clientWidth;
+    if (maxScroll > 0) {
+      scrollRatioRef.current = container.scrollLeft / maxScroll;
     }
-
-    setTimelineScale(next);
-    persistGanttTimelineScale(next);
   }, []);
+
+  const resetGanttInteraction = useCallback(() => {
+    captureScrollRatio();
+    setInteractionResetKey((key) => key + 1);
+  }, [captureScrollRatio]);
+
+  const handleScaleChange = useCallback(
+    (next: GanttTimelineScale) => {
+      captureScrollRatio();
+      setTimelineScale(next);
+      persistGanttTimelineScale(next);
+    },
+    [captureScrollRatio]
+  );
+
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+
+    const clearClickResetTimer = () => {
+      if (clickResetTimerRef.current != null) {
+        window.clearTimeout(clickResetTimerRef.current);
+        clickResetTimerRef.current = null;
+      }
+    };
+
+    const releasePointerCapture = (pointerId: number | null) => {
+      if (pointerId == null) return;
+      const svgs = root.querySelectorAll("svg");
+      for (const svg of svgs) {
+        if (svg instanceof SVGElement && svg.hasPointerCapture?.(pointerId)) {
+          try {
+            svg.releasePointerCapture(pointerId);
+          } catch {
+            /* already released */
+          }
+        }
+      }
+    };
+
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || !isGanttChartSvgTarget(target.tagName)) {
+        // List / UI click — allow the next select/open.
+        lastBarGestureWasDragRef.current = false;
+        return;
+      }
+      const svg = target.closest("svg");
+      if (!svg || !(svg instanceof SVGElement)) {
+        lastBarGestureWasDragRef.current = false;
+        return;
+      }
+      // Prefer the tall bars SVG, not the short calendar header strip.
+      const svgHeight = svg.getBoundingClientRect().height;
+      if (svgHeight < 80) {
+        lastBarGestureWasDragRef.current = false;
+        return;
+      }
+
+      clearClickResetTimer();
+      lastBarGestureWasDragRef.current = false;
+      dragSessionRef.current = {
+        startX: event.clientX,
+        startY: event.clientY,
+        active: true,
+        pointerId: event.pointerId,
+      };
+
+      // Keep mouseup on the chart even if the cursor leaves the SVG, so
+      // hold-and-drag can finish instead of sticking to the cursor.
+      try {
+        svg.setPointerCapture(event.pointerId);
+      } catch {
+        /* capture unsupported */
+      }
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      const session = dragSessionRef.current;
+      if (!session?.active) return;
+      const movementPx = pointerMovementPx(
+        session.startX,
+        session.startY,
+        event.clientX,
+        event.clientY
+      );
+      if (isGanttBarDrag(movementPx)) {
+        lastBarGestureWasDragRef.current = true;
+      }
+    };
+
+    const endSession = (event: PointerEvent, pointerCanceled: boolean) => {
+      const session = dragSessionRef.current;
+      if (!session?.active) return;
+      dragSessionRef.current = null;
+      releasePointerCapture(session.pointerId);
+
+      const barsSvg = [...root.querySelectorAll("svg")].find(
+        (node) => node.getBoundingClientRect().height >= 80
+      );
+      const eventTarget = event.target as Node | null;
+      const releasedInsideChartSvg = Boolean(
+        barsSvg && eventTarget && barsSvg.contains(eventTarget)
+      );
+      const movementPx = pointerMovementPx(
+        session.startX,
+        session.startY,
+        event.clientX,
+        event.clientY
+      );
+      if (isGanttBarDrag(movementPx)) {
+        lastBarGestureWasDragRef.current = true;
+      }
+
+      const action = ganttPointerReleaseAction({
+        sessionActive: true,
+        releasedInsideChartSvg,
+        movementPx,
+        pointerCanceled,
+      });
+
+      if (action === "none") return;
+
+      if (action === "reset") {
+        clearClickResetTimer();
+        resetGanttInteraction();
+        return;
+      }
+
+      // Click: let library onClick open the task card, then remount to clear
+      // the move-on-mousedown residue that otherwise sticks the bar.
+      clearClickResetTimer();
+      clickResetTimerRef.current = window.setTimeout(() => {
+        clickResetTimerRef.current = null;
+        resetGanttInteraction();
+      }, 50);
+    };
+
+    const onPointerUp = (event: PointerEvent) => endSession(event, false);
+    const onPointerCancel = (event: PointerEvent) => endSession(event, true);
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!shouldCancelGanttDragOnKey(event.key)) return;
+      const target = event.target as Element | null;
+      if (
+        target?.closest(
+          "input, textarea, select, [contenteditable='true']"
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      const pointerId = dragSessionRef.current?.pointerId ?? null;
+      dragSessionRef.current = null;
+      lastBarGestureWasDragRef.current = true;
+      releasePointerCapture(pointerId);
+      clearClickResetTimer();
+      resetGanttInteraction();
+    };
+
+    const onWindowCancel = () => {
+      if (!dragSessionRef.current?.active) return;
+      const pointerId = dragSessionRef.current.pointerId;
+      dragSessionRef.current = null;
+      lastBarGestureWasDragRef.current = true;
+      releasePointerCapture(pointerId);
+      clearClickResetTimer();
+      resetGanttInteraction();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") onWindowCancel();
+    };
+
+    root.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("pointermove", onPointerMove);
+    document.addEventListener("pointerup", onPointerUp);
+    document.addEventListener("pointercancel", onPointerCancel);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onWindowCancel);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      clearClickResetTimer();
+      root.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("pointerup", onPointerUp);
+      document.removeEventListener("pointercancel", onPointerCancel);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onWindowCancel);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [resetGanttInteraction, interactionResetKey]);
 
   const handleDateChange = useCallback(
     async (ganttTask: GanttTask): Promise<boolean> => {
@@ -774,7 +983,7 @@ export default function GanttView({
         container.scrollLeft = ratio * maxScroll;
       }
     });
-  }, [timelineScale, ganttTasks.length]);
+  }, [timelineScale, ganttTasks.length, interactionResetKey]);
 
   if (tasks.length === 0) {
     return (
@@ -810,9 +1019,12 @@ export default function GanttView({
             ))}
             {canEditSchedule ? (
               <span className="text-primary/70">
-                Click From / To / Days or drag bars to edit schedule
+                Click a bar to open the card · hold and drag to move · Esc
+                cancels · Ctrl+Z undoes
               </span>
-            ) : null}
+            ) : (
+              <span className="text-primary/70">Click a bar to open the card</span>
+            )}
           </div>
         </div>
 
@@ -832,7 +1044,7 @@ export default function GanttView({
       >
         <div className="min-w-[720px]">
           <Gantt
-            key={timelineScale}
+            key={`${timelineScale}-${interactionResetKey}`}
             tasks={ganttTasks}
             viewMode={scaleConfig.viewMode}
             viewDate={viewDate}
@@ -854,11 +1066,23 @@ export default function GanttView({
             TooltipContent={TooltipContent}
             onExpanderClick={handleExpanderClick}
             onClick={(ganttTask) => {
+              // Click opens the right-side task card; hold-and-drag must not.
+              if (
+                !shouldOpenTaskFromGanttClick(lastBarGestureWasDragRef.current)
+              ) {
+                return;
+              }
               const source = taskById.get(ganttTask.id);
               if (source) onSelectTask?.(source);
             }}
             onSelect={(ganttTask, isSelected) => {
+              // Name-list select opens the card; bar-drag select must not.
               if (!isSelected) return;
+              if (
+                !shouldOpenTaskFromGanttClick(lastBarGestureWasDragRef.current)
+              ) {
+                return;
+              }
               const source = taskById.get(ganttTask.id);
               if (source) onSelectTask?.(source);
             }}
