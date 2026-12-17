@@ -40,8 +40,9 @@ export const GANTT_TIMELINE_SCALE_CONFIG: Record<
     id: "month",
     label: "Month",
     description: "Weeks within the month for standard planning",
-    viewMode: ViewMode.Month,
-    columnWidth: 240,
+    // ViewMode.Week → top: month+year, bottom: W## (ISO week numbers)
+    viewMode: ViewMode.Week,
+    columnWidth: 72,
     headerHeight: 56,
   },
   year: {
